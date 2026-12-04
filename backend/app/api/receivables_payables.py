@@ -6,6 +6,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
+from app.database import get_db
+from app.models.user import User
 from app.services.receivables_payables import build_receivables_payables
 
 router = APIRouter(
@@ -14,51 +17,24 @@ router = APIRouter(
 )
 
 
-def _resolve_db():
-    from app.database import get_db
-    return get_db
-
-
-def _resolve_current_user():
-    candidates = (
-        ("app.auth.dependencies", "get_current_user"),
-        ("app.dependencies.auth", "get_current_user"),
-        ("app.api.dependencies", "get_current_user"),
-    )
-
-    for module_name, function_name in candidates:
-        try:
-            module = __import__(module_name, fromlist=[function_name])
-            return getattr(module, function_name)
-        except Exception:
-            continue
-
-    return None
-
-
-def _owner_id(user):
-    if user is None:
-        return None
-
-    if getattr(user, "is_superuser", False):
-        return None
-
-    return getattr(user, "id", None)
-
-
 @router.get("")
 def receivables_payables(
-    db: Session = Depends(_resolve_db()),
-    current_user=Depends(_resolve_current_user()) if _resolve_current_user() else None,
-    direction: Optional[str] = Query(None),
-    status: Optional[str] = Query(None),
-    aging: Optional[str] = Query(None),
-    search: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    direction: Optional[str] = Query(None, pattern="^(incoming|outgoing)$"),
+    status: Optional[str] = Query(None, pattern="^(open|overdue|paid)$"),
+    aging: Optional[str] = Query(
+        None,
+        pattern="^(current|1_30|31_60|61_90|over_90|undated)$",
+    ),
+    search: Optional[str] = Query(None, max_length=200),
     as_of: Optional[date] = Query(None),
 ):
+    owner_id = None if current_user.is_superuser else current_user.id
+
     return build_receivables_payables(
         db,
-        owner_id=_owner_id(current_user),
+        owner_id=owner_id,
         direction=direction,
         status=status,
         aging=aging,

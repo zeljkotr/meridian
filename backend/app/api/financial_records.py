@@ -23,6 +23,7 @@ from app.schemas.financial_record import (
     FinancialPaymentCreate, FinancialRecordCreate, FinancialRecordUpdate
 )
 from app.services.financial_records import payment_totals, financial_status
+from app.services.currency import get_base_currency
 
 router = APIRouter(prefix="/financial-records", tags=["Financial records"])
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -153,7 +154,7 @@ def create_financial_record(
             raise HTTPException(status_code=409, detail="A record with this document number already exists.")
 
     item = FinancialRecord(
-        **payload.model_dump(exclude={"document_number"}),
+        **{**payload.model_dump(exclude={"document_number"}), "currency": get_base_currency(db, user.id)},
         document_number=document_number,
         duplicate_fingerprint=duplicate_fingerprint(payload),
         owner_id=user.id,

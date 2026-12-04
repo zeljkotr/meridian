@@ -11,9 +11,12 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 from html import escape
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
@@ -25,6 +28,101 @@ from app.models.user import User
 from app.services.email_crypto import encrypt_email_password, decrypt_email_password
 
 router = APIRouter(prefix="/email", tags=["Email Manager"])
+
+
+def store_mail_attachment(owner_id: int, account_id: int, filename: str,
+                          content_type: str, file_data: bytes):
+    root = Path(__file__).resolve().parents[3] / "data" / "mail-profile" / "attachments"
+    directory = root / str(owner_id) / str(account_id)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o750)
+    directory.chmod(0o750)
+
+    storage_name = f"{uuid4().hex}.bin"
+    target = directory / storage_name
+    with target.open("xb") as handle:
+        handle.write(file_data)
+    target.chmod(0o640)
+
+    return {
+        "filename": filename,
+        "content_type": content_type,
+        "size": len(file_data),
+        "storage_key": f"{owner_id}/{account_id}/{storage_name}",
+    }, target
+
+
+def store_inbox_attachment(owner_id: int, account_id: int, uid: str,
+                            index: int, filename: str, content_type: str,
+                            file_data: bytes):
+    root = (
+        Path(__file__).resolve().parents[3]
+        / "data" / "mail-profile" / "attachments"
+    ).resolve()
+    directory = root / str(owner_id) / str(account_id)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o750)
+    directory.chmod(0o750)
+
+    target = directory / f"inbox-{uid}-{index}.bin"
+    target = target.resolve()
+    if not target.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="Invalid attachment storage path.")
+
+    if not target.exists():
+        try:
+            with target.open("xb") as handle:
+                handle.write(file_data)
+            target.chmod(0o640)
+        except FileExistsError:
+            pass
+
+    return {
+        "filename": filename,
+        "content_type": content_type,
+        "size": len(file_data),
+        "storage_key": f"{owner_id}/{account_id}/inbox-{uid}-{index}.bin",
+    }
+
+
+def _mail_attachment_path(owner_id: int, account_id: int, storage_key):
+    if not isinstance(storage_key, str):
+        return None
+
+    parts = storage_key.split("/")
+    if (
+        len(parts) != 3
+        or parts[0] != str(owner_id)
+        or parts[1] != str(account_id)
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        return None
+
+    root = (
+        Path(__file__).resolve().parents[3]
+        / "data" / "mail-profile" / "attachments"
+    ).resolve()
+    target = (root / parts[0] / parts[1] / parts[2]).resolve()
+
+    if not target.is_relative_to(root) or not target.is_file():
+        return None
+    return target
+
+
+def _cleanup_mail_attachments(owner_id: int, account_id: int, storage_keys):
+    for storage_key in set(storage_keys):
+        target = _mail_attachment_path(owner_id, account_id, storage_key)
+        if target is not None:
+            target.unlink(missing_ok=True)
+
+
+def _attachment_storage_keys(attachments):
+    if not isinstance(attachments, list):
+        return set()
+    return {
+        attachment["storage_key"]
+        for attachment in attachments
+        if isinstance(attachment, dict)
+        and isinstance(attachment.get("storage_key"), str)
+    }
 
 
 def require_admin(user: User = Depends(get_current_user)):
@@ -358,6 +456,44 @@ def extract_message_bodies(message) -> tuple[str, str]:
     return plain, html_body
 
 
+def extract_message_attachments(message, owner_id: int, account_id: int, uid: str) -> list[dict]:
+    attachments = []
+    total_size = 0
+    max_file_size = 10 * 1024 * 1024
+    max_total_size = 20 * 1024 * 1024
+    max_attachments = 10
+
+    for part in message.walk():
+        if not _is_mime_attachment(part):
+            continue
+        if len(attachments) >= max_attachments:
+            break
+
+        payload = part.get_payload(decode=True)
+        if not isinstance(payload, bytes):
+            continue
+        if not payload or len(payload) > max_file_size:
+            continue
+        if total_size + len(payload) > max_total_size:
+            continue
+
+        index = len(attachments)
+        filename = decode_text(part.get_filename()) or f"attachment-{index + 1}"
+        filename = Path(filename.replace("\\\\", "/")).name
+        filename = re.sub(r"[\\x00-\\x1f\\x7f]", "", filename).strip()
+        if not filename:
+            filename = f"attachment-{index + 1}"
+
+        content_type = part.get_content_type() or "application/octet-stream"
+        metadata = store_inbox_attachment(
+            owner_id, account_id, uid, index, filename, content_type, payload
+        )
+        attachments.append(metadata)
+        total_size += len(payload)
+
+    return attachments
+
+
 class EmailAccountCreate(BaseModel):
     provider: str = Field(default="other", min_length=1, max_length=40)
     email_address: EmailStr
@@ -544,6 +680,7 @@ def test_email_connections(
 @router.get("/inbox")
 def inbox(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    q: str = Query(default="", max_length=200),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -553,10 +690,26 @@ def inbox(
         result, _ = client.select(account.mailbox, readonly=True)
         if result != "OK":
             raise HTTPException(status_code=502, detail="Unable to open configured mailbox.")
-        result, data = client.uid("search", None, "ALL")
+        search_query = q.strip()
+        if search_query:
+            escaped_query = search_query.replace('"', "")
+            criteria = (
+                f'(OR FROM "{escaped_query}" '
+                f'(OR TO "{escaped_query}" SUBJECT "{escaped_query}"))'
+            )
+        else:
+            criteria = "ALL"
+
+        result, data = client.uid("search", None, criteria)
         if result != "OK":
             raise HTTPException(status_code=502, detail="Unable to search mailbox.")
         uids = (data[0] or b"").split()[-limit:]
+
+        unread_result, unread_data = client.uid("search", None, "UNSEEN")
+        if unread_result != "OK":
+            raise HTTPException(status_code=502, detail="Unable to retrieve message read status.")
+        unread_uids = set((unread_data[0] or b"").split())
+
         messages = []
         for uid in reversed(uids):
             result, parts = client.uid(
@@ -571,6 +724,7 @@ def inbox(
             snippet = raw[-4096:].decode("utf-8", errors="replace")[:1000]
             messages.append({
                 "uid": uid.decode("ascii", errors="replace"),
+                "is_read": uid not in unread_uids,
                 "from": sender,
                 "from_address": parseaddr(sender)[1],
                 "to": decode_text(msg.get("To")),
@@ -599,7 +753,7 @@ def get_email_message(
     client = open_imap(account)
 
     try:
-        result, _ = client.select(account.mailbox, readonly=True)
+        result, _ = client.select(account.mailbox, readonly=False)
         if result != "OK":
             raise HTTPException(
                 status_code=502,
@@ -625,6 +779,13 @@ def get_email_message(
 
         plain_body, html_body = extract_message_bodies(message)
 
+        result, _ = client.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
+        if result != "OK":
+            raise HTTPException(
+                status_code=502,
+                detail="Unable to update message read status.",
+            )
+
         return {
             "uid": uid,
             "subject": decode_text(message.get("Subject")) or "(no subject)",
@@ -635,7 +796,142 @@ def get_email_message(
             "text": plain_body,
             "html": html_body,
             "content_type": message.get_content_type(),
+            "attachments": extract_message_attachments(
+                message, user.id, account.id, uid
+            ),
         }
+
+    finally:
+        try:
+            client.logout()
+        except Exception:
+            pass
+
+
+class EmailReadStatus(BaseModel):
+    is_read: bool
+
+
+@router.post("/message/{uid}/read-status")
+def update_email_read_status(
+    uid: str,
+    payload: EmailReadStatus,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if not uid.isdigit() or len(uid) > 20:
+        raise HTTPException(status_code=400, detail="Invalid message UID.")
+
+    account = active_account(db, user)
+    client = open_imap(account)
+    try:
+        result, _ = client.select(account.mailbox, readonly=False)
+        if result != "OK":
+            raise HTTPException(
+                status_code=502,
+                detail="Unable to open configured mailbox.",
+            )
+
+        operation = "+FLAGS.SILENT" if payload.is_read else "-FLAGS.SILENT"
+        result, _ = client.uid("store", uid, operation, r"(\Seen)")
+        if result != "OK":
+            raise HTTPException(
+                status_code=502,
+                detail="Unable to update message read status.",
+            )
+
+        return {"uid": uid, "is_read": payload.is_read}
+    finally:
+        try:
+            client.logout()
+        except Exception:
+            pass
+
+
+@router.get("/message/{uid}/attachments/{attachment_index}")
+def download_inbox_email_attachment(
+    uid: str,
+    attachment_index: int,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if not uid.isdigit() or len(uid) > 20 or not 0 <= attachment_index < 10:
+        raise HTTPException(status_code=400, detail="Invalid attachment reference.")
+
+    account = active_account(db, user)
+    expected_storage_key = (
+        f"{user.id}/{account.id}/inbox-{uid}-{attachment_index}.bin"
+    )
+
+    root = (
+        Path(__file__).resolve().parents[3]
+        / "data" / "mail-profile" / "attachments"
+    ).resolve()
+    target = (root / expected_storage_key).resolve()
+
+    if not target.is_relative_to(root):
+        raise HTTPException(status_code=404, detail="Inbox attachment not found.")
+
+    client = open_imap(account)
+    try:
+        result, _ = client.select(account.mailbox, readonly=True)
+        if result != "OK":
+            raise HTTPException(
+                status_code=502,
+                detail="Unable to open configured mailbox.",
+            )
+
+        result, parts = client.uid("fetch", uid, "(BODY.PEEK[])")
+        if result != "OK":
+            raise HTTPException(
+                status_code=404,
+                detail="Email message not found.",
+            )
+
+        raw_messages = [
+            part[1] for part in parts
+            if isinstance(part, tuple) and isinstance(part[1], bytes)
+        ]
+        if not raw_messages:
+            raise HTTPException(status_code=404, detail="Email message not found.")
+
+        message = message_from_bytes(b"".join(raw_messages), policy=policy.default)
+
+        attachment_count = 0
+        total_size = 0
+        max_file_size = 10 * 1024 * 1024
+        max_total_size = 20 * 1024 * 1024
+
+        for part in message.walk():
+            if not _is_mime_attachment(part):
+                continue
+            if attachment_count >= 10:
+                break
+
+            payload = part.get_payload(decode=True)
+            if not isinstance(payload, bytes):
+                continue
+            if not payload or len(payload) > max_file_size:
+                continue
+            if total_size + len(payload) > max_total_size:
+                continue
+
+            if attachment_count == attachment_index:
+                if not target.is_file():
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Inbox attachment not found.",
+                    )
+                return FileResponse(
+                    path=target,
+                    media_type="application/octet-stream",
+                    filename=f"attachment-{attachment_index + 1}",
+                )
+
+            total_size += len(payload)
+            attachment_count += 1
+
+        raise HTTPException(status_code=404, detail="Inbox attachment not found.")
 
     finally:
         try:
@@ -693,6 +989,68 @@ def list_email_folder(
     return {"folder": folder, "items": [_folder_message(item) for item in items]}
 
 
+def _store_draft_attachments(attachments: list[dict], owner_id: int, account_id: int):
+    stored = []
+    paths = []
+    total = 0
+
+    try:
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                raise HTTPException(status_code=400, detail="Invalid draft attachment.")
+
+            if "content_base64" not in attachment:
+                metadata = {
+                    key: attachment[key]
+                    for key in ("filename", "content_type", "size", "storage_key")
+                    if key in attachment
+                }
+                storage_key = metadata.get("storage_key")
+                if storage_key and (
+                    not isinstance(storage_key, str)
+                    or not storage_key.startswith(f"{owner_id}/{account_id}/")
+                    or ".." in storage_key.split("/")
+                ):
+                    raise HTTPException(status_code=400, detail="Invalid attachment reference.")
+                stored.append(metadata)
+                continue
+
+            filename = str(attachment.get("filename", "")).replace("\\\\", "/").split("/")[-1]
+            filename = re.sub(r"[\\x00-\\x1f\\x7f]", "", filename).strip()
+            if not filename or filename in {".", ".."}:
+                raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+            content_type = str(attachment.get("content_type") or "application/octet-stream").strip().lower()
+            if not re.fullmatch(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", content_type):
+                content_type = "application/octet-stream"
+
+            try:
+                file_data = base64.b64decode(attachment["content_base64"], validate=True)
+            except (binascii.Error, ValueError, TypeError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid attachment encoding.") from exc
+
+            if not file_data:
+                raise HTTPException(status_code=400, detail="Empty attachments are not allowed.")
+            if len(file_data) > 10 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Each attachment must be 10 MB or smaller.")
+
+            total += len(file_data)
+            if total > 20 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Total attachments must be 20 MB or smaller.")
+
+            metadata, path = store_mail_attachment(
+                owner_id, account_id, filename, content_type, file_data
+            )
+            stored.append(metadata)
+            paths.append(path)
+
+        return stored, paths
+    except Exception:
+        for path in paths:
+            path.unlink(missing_ok=True)
+        raise
+
+
 @router.post("/folders/drafts")
 def save_email_draft(
     payload: EmailFolderSave,
@@ -700,7 +1058,8 @@ def save_email_draft(
     db: Session = Depends(get_db),
 ):
     account = active_account(db, user)
-    data = payload.model_dump(exclude={"id"})
+    item = None
+
     if payload.id is not None:
         item = db.query(EmailFolderItem).filter(
             EmailFolderItem.id == payload.id,
@@ -710,15 +1069,41 @@ def save_email_draft(
         ).first()
         if not item:
             raise HTTPException(status_code=404, detail="Draft not found.")
-        item.message = data
-    else:
-        item = EmailFolderItem(
-            owner_id=user.id, account_id=account.id,
-            folder="drafts", message=data,
+
+    old_storage_keys = _attachment_storage_keys(
+        (item.message or {}).get("attachments", [])
+    ) if item else set()
+
+    data = payload.model_dump(exclude={"id"})
+    stored_paths = []
+    try:
+        data["attachments"], stored_paths = _store_draft_attachments(
+            data.get("attachments", []), user.id, account.id
         )
-        db.add(item)
-    db.commit()
-    db.refresh(item)
+        if item:
+            item.message = data
+        else:
+            item = EmailFolderItem(
+                owner_id=user.id, account_id=account.id,
+                folder="drafts", message=data,
+            )
+            db.add(item)
+
+        db.commit()
+        db.refresh(item)
+    except Exception:
+        db.rollback()
+        for path in stored_paths:
+            path.unlink(missing_ok=True)
+        raise
+
+    new_storage_keys = _attachment_storage_keys(
+        (item.message or {}).get("attachments", [])
+    )
+    _cleanup_mail_attachments(
+        user.id, account.id, old_storage_keys - new_storage_keys
+    )
+
     return _folder_message(item)
 
 
@@ -735,6 +1120,58 @@ def get_email_folder_item(
     if not item:
         raise HTTPException(status_code=404, detail="Email folder item not found.")
     return _folder_message(item)
+
+
+@router.get("/folders/items/{item_id}/attachments/{attachment_index}")
+def download_email_attachment(
+    item_id: int,
+    attachment_index: int,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    item = db.query(EmailFolderItem).filter(
+        EmailFolderItem.id == item_id,
+        EmailFolderItem.owner_id == user.id,
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Email folder item not found.")
+
+    attachments = (item.message or {}).get("attachments", [])
+    if not isinstance(attachments, list) or not 0 <= attachment_index < len(attachments):
+        raise HTTPException(status_code=404, detail="Email attachment not found.")
+
+    attachment = attachments[attachment_index]
+    if not isinstance(attachment, dict):
+        raise HTTPException(status_code=404, detail="Email attachment not found.")
+
+    storage_key = attachment.get("storage_key")
+    parts = storage_key.split("/") if isinstance(storage_key, str) else []
+    if (
+        len(parts) != 3
+        or parts[0] != str(user.id)
+        or item.account_id is None
+        or parts[1] != str(item.account_id)
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        raise HTTPException(status_code=404, detail="Stored attachment not found.")
+
+    storage_root = (
+        Path(__file__).resolve().parents[3]
+        / "data" / "mail-profile" / "attachments"
+    ).resolve()
+    target = (storage_root / parts[0] / parts[1] / parts[2]).resolve()
+
+    if not target.is_relative_to(storage_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Stored attachment not found.")
+
+    filename = Path(str(attachment.get("filename") or "attachment")).name
+    content_type = attachment.get("content_type") or "application/octet-stream"
+
+    return FileResponse(
+        path=target,
+        media_type=content_type,
+        filename=filename,
+    )
 
 
 @router.patch("/folders/items/{item_id}")
@@ -772,8 +1209,18 @@ def permanently_delete_email_folder_item(
     ).first()
     if not item:
         raise HTTPException(status_code=404, detail="Trash item not found.")
+
+    storage_keys = _attachment_storage_keys(
+        (item.message or {}).get("attachments", [])
+    )
     db.delete(item)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    _cleanup_mail_attachments(user.id, item.account_id, storage_keys)
     return {"status": "deleted"}
 
 
@@ -793,6 +1240,7 @@ def send_email(
     message.set_content(payload.body)
 
     total_attachment_bytes = 0
+    attachment_files = []
     for attachment in payload.attachments:
         filename = attachment.filename.replace("\\\\", "/").split("/")[-1]
         filename = re.sub(r"[\\x00-\\x1f\\x7f]", "", filename).strip()
@@ -817,6 +1265,7 @@ def send_email(
         if total_attachment_bytes > 20 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Total attachments must be 20 MB or smaller.")
 
+        attachment_files.append((filename, content_type, file_data))
         maintype, subtype = content_type.split("/", 1)
         message.add_attachment(
             file_data,
@@ -837,7 +1286,16 @@ def send_email(
         except Exception:
             pass
     archived = True
+    stored_paths = []
     try:
+        stored_attachments = []
+        for filename, content_type, file_data in attachment_files:
+            metadata, stored_path = store_mail_attachment(
+                user.id, account.id, filename, content_type, file_data
+            )
+            stored_attachments.append(metadata)
+            stored_paths.append(stored_path)
+
         db.add(EmailFolderItem(
             owner_id=user.id,
             account_id=account.id,
@@ -848,16 +1306,15 @@ def send_email(
                 "from": account.email_address,
                 "subject": payload.subject,
                 "body": payload.body,
-                "attachments": [
-                    {"filename": a.filename, "content_type": a.content_type}
-                    for a in payload.attachments
-                ],
+                "attachments": stored_attachments,
                 "date": datetime.now(timezone.utc).isoformat(),
             },
         ))
         db.commit()
     except Exception:
         db.rollback()
+        for stored_path in stored_paths:
+            stored_path.unlink(missing_ok=True)
         archived = False
     return {
         "status": "sent",

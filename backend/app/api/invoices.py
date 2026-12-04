@@ -40,6 +40,7 @@ from app.services.invoice_processing import process_invoice
 from app.services.invoice_finance import calculate_invoice_balance
 from app.services.ocr import OCRProcessingError
 from app.services.invoice_validation import ISO_CURRENCY_CODE, validate_invoice
+from app.services.currency import get_base_currency, convert_amount
 
 
 router = APIRouter(prefix="/invoices", tags=["Invoices"])
@@ -223,7 +224,7 @@ async def upload_invoice(
         supplier_email=extracted.get("supplier_email"),
         invoice_date=date.fromisoformat(extracted["invoice_date"]) if extracted.get("invoice_date") else None,
         due_date=date.fromisoformat(extracted["due_date"]) if extracted.get("due_date") else None,
-        currency=extracted.get("currency") or "",
+        currency=get_base_currency(db, current_user.id),
         subtotal=Decimal(str(extracted.get("subtotal") or "0")),
         tax_amount=Decimal(str(extracted.get("tax_amount") or "0")),
         total_amount=Decimal(str(extracted.get("total_amount") or "0")),
@@ -357,99 +358,209 @@ def invoice_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    payment_totals = (
-        db.query(
-            InvoicePayment.invoice_id.label("invoice_id"),
-            func.coalesce(func.sum(InvoicePayment.amount), 0).label("collected"),
-        )
-        .group_by(InvoicePayment.invoice_id)
-        .subquery()
-    )
-    refund_totals = (
-        db.query(
-            InvoiceRefund.invoice_id.label("invoice_id"),
-            func.coalesce(func.sum(InvoiceRefund.amount), 0).label("refunded"),
-        )
-        .group_by(InvoiceRefund.invoice_id)
-        .subquery()
-    )
-    credit_totals = (
-        db.query(
-            InvoiceCreditNote.invoice_id.label("invoice_id"),
-            func.coalesce(func.sum(InvoiceCreditNote.amount), 0).label("credited"),
-        )
-        .group_by(InvoiceCreditNote.invoice_id)
-        .subquery()
-    )
-    advance_totals = (
-        db.query(
-            InvoiceAdvanceAllocation.invoice_id.label("invoice_id"),
-            func.coalesce(func.sum(InvoiceAdvanceAllocation.amount), 0).label("advance_paid"),
-        )
-        .group_by(InvoiceAdvanceAllocation.invoice_id)
-        .subquery()
-    )
-    query = (
-        db.query(
-            Invoice.direction,
-            Invoice.currency,
-            Invoice.total_amount,
-            Invoice.status,
-            Invoice.payment_status,
-            (
-                func.coalesce(payment_totals.c.collected, 0)
-                - func.coalesce(refund_totals.c.refunded, 0)
-                + func.coalesce(advance_totals.c.advance_paid, 0)
-            ).label("collected"),
-            func.coalesce(credit_totals.c.credited, 0).label("credited"),
-        )
-        .outerjoin(payment_totals, payment_totals.c.invoice_id == Invoice.id)
-        .outerjoin(refund_totals, refund_totals.c.invoice_id == Invoice.id)
-        .outerjoin(credit_totals, credit_totals.c.invoice_id == Invoice.id)
-        .outerjoin(advance_totals, advance_totals.c.invoice_id == Invoice.id)
-    )
+    query = db.query(Invoice)
+
     if not current_user.is_superuser:
         query = query.filter(Invoice.uploaded_by == current_user.id)
 
+    invoices = query.all()
+    invoice_ids = [invoice.id for invoice in invoices]
+
+    status_counts = {
+        "pending_review": 0,
+        "approved": 0,
+        "rejected": 0,
+        "paid": 0,
+        "cancelled": 0,
+    }
+
     totals = {}
     direction_totals = {"incoming": {}, "outgoing": {}}
-    invoice_count = 0
-    status_counts = {"pending_review": 0, "approved": 0, "rejected": 0, "paid": 0, "cancelled": 0}
-    for direction, currency, total_amount, invoice_status, payment_status, collected_amount, credited_amount in query.all():
-        code = (currency or "").upper() or "Unknown currency"
-        if invoice_status in status_counts and invoice_status != "paid":
-            status_counts[invoice_status] += 1
-        invoice_count += 1
+    missing_rates = []
+    invoice_count = len(invoices)
 
-        # Only approved invoices contribute to AP/AR financial totals.
-        if invoice_status != "approved":
+    if not invoice_ids:
+        return {
+            "invoice_count": 0,
+            "counts": status_counts,
+            "currencies": [],
+            "by_direction": {"incoming": [], "outgoing": []},
+            "missing_rates": [],
+        }
+
+    def transaction_rows(model, date_column):
+        rows = (
+            db.query(model.invoice_id, model.amount, date_column)
+            .filter(model.invoice_id.in_(invoice_ids))
+            .all()
+        )
+
+        result = {}
+        for invoice_id, amount, transaction_date in rows:
+            result.setdefault(invoice_id, []).append(
+                (Decimal(str(amount or 0)), transaction_date)
+            )
+        return result
+
+    payments = transaction_rows(InvoicePayment, InvoicePayment.paid_at)
+    refunds = transaction_rows(InvoiceRefund, InvoiceRefund.refunded_at)
+    credits = transaction_rows(InvoiceCreditNote, InvoiceCreditNote.issued_at)
+    advances = transaction_rows(
+        InvoiceAdvanceAllocation,
+        InvoiceAdvanceAllocation.allocated_at,
+    )
+
+    def normalize_date(value, fallback):
+        if value is None:
+            value = fallback
+        if isinstance(value, datetime):
+            return value.date()
+        return value
+
+    def convert_transactions(invoice, transactions, base_currency, component):
+        result = Decimal("0")
+        fallback_date = normalize_date(
+            invoice.invoice_date,
+            invoice.created_at.date(),
+        )
+
+        for amount, transaction_date in transactions.get(invoice.id, []):
+            if amount == 0:
+                continue
+
+            conversion_date = normalize_date(
+                transaction_date,
+                fallback_date,
+            )
+
+            try:
+                converted, _ = convert_amount(
+                    db,
+                    invoice.uploaded_by,
+                    amount,
+                    invoice.currency,
+                    base_currency,
+                    conversion_date,
+                )
+                result += Decimal(str(converted))
+            except (ValueError, ArithmeticError) as exc:
+                missing_rates.append({
+                    "invoice_id": invoice.id,
+                    "component": component,
+                    "from_currency": invoice.currency,
+                    "to_currency": base_currency,
+                    "date": str(conversion_date),
+                    "error": str(exc),
+                })
+                return None
+
+        return result
+
+    for invoice in invoices:
+        if invoice.status in status_counts and invoice.status != "paid":
+            status_counts[invoice.status] += 1
+
+        if invoice.status != "approved":
             continue
 
-        values = totals.setdefault(code, {
-            "invoiced": Decimal("0"),
-            "collected": Decimal("0"),
-            "outstanding": Decimal("0"),
-        })
-        adjusted_total = max(
-            Decimal("0"),
-            Decimal(str(total_amount or 0)) - Decimal(str(credited_amount or 0)),
+        base_currency = get_base_currency(
+            db,
+            invoice.uploaded_by,
+        ).upper()
+
+        source_currency = (invoice.currency or "").upper()
+        invoice_date = normalize_date(
+            invoice.invoice_date,
+            invoice.created_at.date(),
         )
-        balance = calculate_invoice_balance(adjusted_total, collected_amount)
-        total = balance["total_amount"]
-        collected = balance["paid_amount"]
-        values["invoiced"] += total
-        values["collected"] += collected
+
+        if not source_currency or len(source_currency) != 3:
+            missing_rates.append({
+                "invoice_id": invoice.id,
+                "component": "invoice",
+                "from_currency": source_currency or None,
+                "to_currency": base_currency,
+                "date": str(invoice_date),
+                "error": "Invalid invoice currency.",
+            })
+            continue
+
+        try:
+            converted_invoice, _ = convert_amount(
+                db,
+                invoice.uploaded_by,
+                Decimal(str(invoice.total_amount or 0)),
+                source_currency,
+                base_currency,
+                invoice_date,
+            )
+            converted_invoice = Decimal(str(converted_invoice))
+        except (ValueError, ArithmeticError) as exc:
+            missing_rates.append({
+                "invoice_id": invoice.id,
+                "component": "invoice",
+                "from_currency": source_currency,
+                "to_currency": base_currency,
+                "date": str(invoice_date),
+                "error": str(exc),
+            })
+            continue
+
+        credited = convert_transactions(
+            invoice, credits, base_currency, "credit_note"
+        )
+        collected = convert_transactions(
+            invoice, payments, base_currency, "payment"
+        )
+        refunded = convert_transactions(
+            invoice, refunds, base_currency, "refund"
+        )
+        advance_paid = convert_transactions(
+            invoice, advances, base_currency, "advance_allocation"
+        )
+
+        if any(
+            value is None
+            for value in (credited, collected, refunded, advance_paid)
+        ):
+            continue
+
+        adjusted_total = max(Decimal("0"), converted_invoice - credited)
+        net_collected = collected - refunded + advance_paid
+
+        balance = calculate_invoice_balance(
+            adjusted_total,
+            net_collected,
+        )
+
+        values = totals.setdefault(
+            base_currency,
+            {
+                "invoiced": Decimal("0"),
+                "collected": Decimal("0"),
+                "outstanding": Decimal("0"),
+            },
+        )
+
+        values["invoiced"] += balance["total_amount"]
+        values["collected"] += balance["paid_amount"]
         values["outstanding"] += balance["outstanding_amount"]
 
         if balance["payment_status"] == "paid":
             status_counts["paid"] += 1
 
-        directional = direction_totals.setdefault(direction, {})
-        directional_values = directional.setdefault(code, {
-            "invoiced": Decimal("0"), "collected": Decimal("0"), "outstanding": Decimal("0")
-        })
-        directional_values["invoiced"] += total
-        directional_values["collected"] += collected
+        directional = direction_totals.setdefault(invoice.direction, {})
+        directional_values = directional.setdefault(
+            base_currency,
+            {
+                "invoiced": Decimal("0"),
+                "collected": Decimal("0"),
+                "outstanding": Decimal("0"),
+            },
+        )
+
+        directional_values["invoiced"] += balance["total_amount"]
+        directional_values["collected"] += balance["paid_amount"]
         directional_values["outstanding"] += balance["outstanding_amount"]
 
     return {
@@ -466,12 +577,17 @@ def invoice_summary(
         ],
         "by_direction": {
             direction: [
-                {"currency": code, **{key: str(value) for key, value in values.items()}}
+                {
+                    "currency": code,
+                    **{key: str(value) for key, value in values.items()},
+                }
                 for code, values in sorted(currency_totals.items())
             ]
             for direction, currency_totals in direction_totals.items()
         },
+        "missing_rates": missing_rates,
     }
+
 
 
 
@@ -520,7 +636,7 @@ def create_invoice_advance(
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
-    currency = payload.currency.strip().upper()
+    currency = get_base_currency(db, current_admin.id)
     party_name = payload.party_name.strip()
     if not party_name:
         raise HTTPException(status_code=422, detail="Partner name is required.")

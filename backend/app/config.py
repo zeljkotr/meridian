@@ -3,7 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "Complete Office Automation Suite"
+    app_name: str = "MERIDIAN"
     app_env: str = "production"
 
     database_url: str = (
@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     secret_key: str = "development-only-change-this-secret"
     access_token_expire_minutes: int = 60
 
-    upload_dir: str = "/opt/office-suite/backend/uploads"
+    upload_dir: str = "/opt/meridian/backend/uploads"
     max_upload_size_mb: int = 20
     email_imap_host: str | None = None
     email_imap_port: int = 993
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(
-        env_file="/opt/office-suite/.env",
+        env_file="/opt/meridian/.env",
         env_file_encoding="utf-8",
         extra="ignore",
     )

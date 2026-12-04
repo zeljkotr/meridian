@@ -12,3 +12,15 @@ build/
 uploads/
 *.log
 .DS_Store
+
+# MERIDIAN local runtime data and private files
+/data/
+/backend/data/
+
+# Local backups and generated backup copies
+/backups/
+/backend/backups/
+*.bak
+*.bak-*
+.*.bak*
+*.backup*

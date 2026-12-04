@@ -9,6 +9,11 @@ from app.api.deps import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.models.currency import CurrencySettings, CurrencyRate
+from app.models.invoice import (
+    Invoice, InvoicePayment, InvoiceRefund, InvoiceCreditNote, InvoiceAdvance,
+)
+from app.models.financial_record import FinancialRecord
+from app.models.office_record import OfficeRecord
 from app.schemas.currency import CurrencySettingsUpdate, CurrencyRateCreate
 from app.services.currency import (
     get_base_currency, convert_amount, fx_report,
@@ -31,17 +36,85 @@ def update_settings(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    target_currency = payload.base_currency.upper()
+
     item = db.query(CurrencySettings).filter(
         CurrencySettings.owner_id == user.id
     ).first()
 
     if item is None:
-        item = CurrencySettings(owner_id=user.id)
+        item = CurrencySettings(
+            owner_id=user.id,
+            base_currency=target_currency,
+        )
         db.add(item)
+    else:
+        item.base_currency = target_currency
 
-    item.base_currency = payload.base_currency
-    db.commit()
-    return {"base_currency": item.base_currency}
+    try:
+        invoice_ids = db.query(Invoice.id).filter(
+            Invoice.uploaded_by == user.id
+        ).subquery()
+
+        db.query(Invoice).filter(
+            Invoice.uploaded_by == user.id
+        ).update(
+            {"currency": target_currency},
+            synchronize_session=False,
+        )
+
+        for model in (InvoicePayment, InvoiceRefund, InvoiceCreditNote):
+            db.query(model).filter(
+                model.invoice_id.in_(invoice_ids)
+            ).update(
+                {"currency": target_currency},
+                synchronize_session=False,
+            )
+
+        db.query(InvoiceAdvance).filter(
+            InvoiceAdvance.created_by == user.id
+        ).update(
+            {"currency": target_currency},
+            synchronize_session=False,
+        )
+
+        db.query(FinancialRecord).filter(
+            FinancialRecord.owner_id == user.id
+        ).update(
+            {"currency": target_currency},
+            synchronize_session=False,
+        )
+
+        documents = db.query(OfficeRecord).filter(
+            OfficeRecord.owner_id == user.id,
+            OfficeRecord.kind == "documents",
+        ).all()
+
+        for document in documents:
+            data = dict(document.data or {})
+            if "currency" in data or "total_amount" in data:
+                data["currency"] = target_currency
+                document.data = data
+
+        db.commit()
+        db.refresh(item)
+
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "base_currency": item.base_currency,
+        "updated": {
+            "invoices": db.query(Invoice).filter(
+                Invoice.uploaded_by == user.id
+            ).count(),
+            "financial_records": db.query(FinancialRecord).filter(
+                FinancialRecord.owner_id == user.id
+            ).count(),
+            "documents": len(documents),
+        },
+    }
 
 
 @router.get("/rates")
