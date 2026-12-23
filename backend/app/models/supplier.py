@@ -25,6 +25,14 @@ class InventorySupplier(Base):
             name="ck_inventory_supplier_payment_terms",
         ),
         Index("ix_inventory_suppliers_owner_name", "owner_id", "name"),
+        Index(
+            "uq_inventory_supplier_owner_code",
+            "owner_id",
+            "code",
+            unique=True,
+            postgresql_where=text("code IS NOT NULL"),
+            sqlite_where=text("code IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -34,6 +42,7 @@ class InventorySupplier(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(50))
     contact_person: Mapped[str | None] = mapped_column(String(160))
     email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(60))

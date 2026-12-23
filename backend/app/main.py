@@ -32,6 +32,11 @@ from app.api.system_preferences import router as system_preferences_router
 
 from app.api.inventory import router as inventory_router
 from app.api.inventory_suppliers import router as inventory_suppliers_router
+from app.api.inventory_purchasing import router as inventory_purchasing_router
+from app.api.inventory_counts import router as inventory_counts_router
+from app.api.inventory_reorder import router as inventory_reorder_router
+from app.api.inventory_xml import router as inventory_xml_router
+from app.api.data_exchange import router as data_exchange_router
 
 app = FastAPI(
     title=settings.app_name,
@@ -129,3 +134,8 @@ def index():
 
 app.include_router(inventory_router, prefix="/api")
 app.include_router(inventory_suppliers_router, prefix="/api")
+app.include_router(inventory_purchasing_router, prefix="/api")
+app.include_router(inventory_counts_router, prefix="/api")
+app.include_router(inventory_reorder_router, prefix="/api")
+app.include_router(inventory_xml_router, prefix="/api")
+app.include_router(data_exchange_router, prefix="/api")

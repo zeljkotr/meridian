@@ -14,6 +14,9 @@ from app.models.inventory import (
     InventoryStockBalance,
     InventoryStockMovement,
     InventoryStockReservation,
+    InventoryWarehouseZone,
+    InventoryWarehouseBin,
+    InventoryBinStockBalance,
 )
 
 
@@ -35,6 +38,9 @@ def reservation_env():
             InventoryStockBalance.__table__,
             InventoryStockMovement.__table__,
             InventoryStockReservation.__table__,
+            InventoryWarehouseZone.__table__,
+            InventoryWarehouseBin.__table__,
+            InventoryBinStockBalance.__table__,
         ],
         checkfirst=True,
     )
@@ -114,12 +120,41 @@ def reservation_env():
         db.add_all([product, foreign_product])
         db.flush()
 
-        db.add(InventoryStockBalance(
+        unassigned_zone = InventoryWarehouseZone(
             owner_id=admin.id,
-            product_id=product.id,
             warehouse_id=warehouse.id,
-            quantity=20,
-        ))
+            code="UNASSIGNED",
+            name="Unassigned",
+            is_active=True,
+        )
+        db.add(unassigned_zone)
+        db.flush()
+
+        unassigned_bin = InventoryWarehouseBin(
+            owner_id=admin.id,
+            warehouse_id=warehouse.id,
+            zone_id=unassigned_zone.id,
+            code="UNASSIGNED",
+            name="Unassigned",
+            is_active=True,
+        )
+        db.add(unassigned_bin)
+        db.flush()
+
+        db.add_all([
+            InventoryStockBalance(
+                owner_id=admin.id,
+                product_id=product.id,
+                warehouse_id=warehouse.id,
+                quantity=20,
+            ),
+            InventoryBinStockBalance(
+                owner_id=admin.id,
+                product_id=product.id,
+                bin_id=unassigned_bin.id,
+                quantity=20,
+            ),
+        ])
         db.commit()
 
         active_user = {"user": admin}

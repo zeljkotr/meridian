@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<meridian-inventory version="1.0">
+    <metadata>
+        <source>MERIDIAN-DEMO</source>
+        <description>DEMONSTRATION DATA ONLY - NOT REAL BUSINESS DATA</description>
+        <created-at>2026-12-17T09:00:00</created-at>
+    </metadata>
+
+    <suppliers>
+        <supplier code="DEMO-SUP-001">
+            <name>Demo Industrial Supply</name>
+            <contact-person>John Smith</contact-person>
+            <email>demo1@example.invalid</email>
+            <phone>+381110000001</phone>
+            <website>https://example.invalid</website>
+            <tax-id>DEMO-TAX-001</tax-id>
+            <address>Demo Street 1</address>
+            <city>Belgrade</city>
+            <country>Serbia</country>
+            <payment-term-days>30</payment-term-days>
+            <notes>DEMO DATA - Supplier 1</notes>
+        </supplier>
+
+        <supplier code="DEMO-SUP-002">
+            <name>Demo Technical Components</name>
+            <contact-person>Jane Doe</contact-person>
+            <email>demo2@example.invalid</email>
+            <phone>+381110000002</phone>
+            <tax-id>DEMO-TAX-002</tax-id>
+            <address>Demo Street 2</address>
+            <city>Novi Sad</city>
+            <country>Serbia</country>
+            <payment-term-days>45</payment-term-days>
+            <notes>DEMO DATA - Supplier 2</notes>
+        </supplier>
+    </suppliers>
+
+    <products>
+        <product sku="DEMO-PRD-001">
+            <name>Demo Industrial Bolt M8</name>
+            <category>Fasteners</category>
+            <description>Demonstration stainless steel bolt</description>
+            <unit>pcs</unit>
+            <unit-cost>12.50</unit-cost>
+            <currency>RSD</currency>
+            <reorder-level>100</reorder-level>
+            <active>true</active>
+        </product>
+
+        <product sku="DEMO-PRD-002">
+            <name>Demo Industrial Nut M8</name>
+            <category>Fasteners</category>
+            <description>Demonstration stainless steel nut</description>
+            <unit>pcs</unit>
+            <unit-cost>6.50</unit-cost>
+            <currency>RSD</currency>
+            <reorder-level>150</reorder-level>
+            <active>true</active>
+        </product>
+
+        <product sku="DEMO-PRD-003">
+            <name>Demo Electrical Cable</name>
+            <category>Electrical</category>
+            <description>Demonstration electrical cable</description>
+            <unit>m</unit>
+            <unit-cost>85.00</unit-cost>
+            <currency>RSD</currency>
+            <reorder-level>50</reorder-level>
+            <active>true</active>
+        </product>
+
+        <product sku="DEMO-PRD-004">
+            <name>Demo Control Relay</name>
+            <category>Electrical</category>
+            <description>Demonstration industrial relay</description>
+            <unit>pcs</unit>
+            <unit-cost>1250.00</unit-cost>
+            <currency>RSD</currency>
+            <reorder-level>10</reorder-level>
+            <active>true</active>
+        </product>
+
+        <product sku="DEMO-PRD-005">
+            <name>Demo Lubricant</name>
+            <category>Consumables</category>
+            <description>Demonstration industrial lubricant</description>
+            <unit>l</unit>
+            <unit-cost>450.00</unit-cost>
+            <currency>RSD</currency>
+            <reorder-level>20</reorder-level>
+            <active>true</active>
+        </product>
+    </products>
+
+    <product-suppliers>
+        <product-supplier sku="DEMO-PRD-001" supplier-code="DEMO-SUP-001">
+            <supplier-sku>BOLT-M8-DEMO</supplier-sku>
+            <unit-cost>11.80</unit-cost>
+            <currency>RSD</currency>
+            <moq>100</moq>
+            <lead-time-days>5</lead-time-days>
+            <preferred>true</preferred>
+            <active>true</active>
+        </product-supplier>
+
+        <product-supplier sku="DEMO-PRD-002" supplier-code="DEMO-SUP-001">
+            <supplier-sku>NUT-M8-DEMO</supplier-sku>
+            <unit-cost>6.00</unit-cost>
+            <currency>RSD</currency>
+            <moq>100</moq>
+            <lead-time-days>5</lead-time-days>
+            <preferred>true</preferred>
+            <active>true</active>
+        </product-supplier>
+
+        <product-supplier sku="DEMO-PRD-003" supplier-code="DEMO-SUP-002">
+            <supplier-sku>CABLE-DEMO-100</supplier-sku>
+            <unit-cost>82.00</unit-cost>
+            <currency>RSD</currency>
+            <moq>50</moq>
+            <lead-time-days>7</lead-time-days>
+            <preferred>true</preferred>
+            <active>true</active>
+        </product-supplier>
+
+        <product-supplier sku="DEMO-PRD-004" supplier-code="DEMO-SUP-002">
+            <supplier-sku>RELAY-DEMO-24</supplier-sku>
+            <unit-cost>1190.00</unit-cost>
+            <currency>RSD</currency>
+            <moq>2</moq>
+            <lead-time-days>10</lead-time-days>
+            <preferred>true</preferred>
+            <active>true</active>
+        </product-supplier>
+
+        <product-supplier sku="DEMO-PRD-005" supplier-code="DEMO-SUP-001">
+            <supplier-sku>LUBE-DEMO-1L</supplier-sku>
+            <unit-cost>430.00</unit-cost>
+            <currency>RSD</currency>
+            <moq>5</moq>
+            <lead-time-days>3</lead-time-days>
+            <preferred>true</preferred>
+            <active>true</active>
+        </product-supplier>
+    </product-suppliers>
+
+    <warehouses>
+        <warehouse code="DEMO-WH-001" name="Demo Main Warehouse">
+            <location>Demo Industrial Zone, Belgrade, Serbia</location>
+            <zones>
+                <zone code="DEMO-Z-A" name="Demo Zone A - Fasteners">
+                    <bins>
+                        <bin code="DEMO-A-001" name="Fasteners Rack 1"/>
+                        <bin code="DEMO-A-002" name="Fasteners Rack 2"/>
+                    </bins>
+                </zone>
+                <zone code="DEMO-Z-B" name="Demo Zone B - Components">
+                    <bins>
+                        <bin code="DEMO-B-001" name="Components Rack 1"/>
+                        <bin code="DEMO-B-002" name="Components Rack 2"/>
+                    </bins>
+                </zone>
+            </zones>
+        </warehouse>
+    </warehouses>
+
+    <opening-stock>
+        <stock sku="DEMO-PRD-001" warehouse-code="DEMO-WH-001"
+               zone-code="DEMO-Z-A" bin-code="DEMO-A-001">
+            <quantity>500</quantity>
+        </stock>
+        <stock sku="DEMO-PRD-002" warehouse-code="DEMO-WH-001"
+               zone-code="DEMO-Z-A" bin-code="DEMO-A-002">
+            <quantity>750</quantity>
+        </stock>
+        <stock sku="DEMO-PRD-003" warehouse-code="DEMO-WH-001"
+               zone-code="DEMO-Z-B" bin-code="DEMO-B-001">
+            <quantity>250</quantity>
+        </stock>
+        <stock sku="DEMO-PRD-004" warehouse-code="DEMO-WH-001"
+               zone-code="DEMO-Z-B" bin-code="DEMO-B-002">
+            <quantity>25</quantity>
+        </stock>
+        <stock sku="DEMO-PRD-005" warehouse-code="DEMO-WH-001"
+               zone-code="DEMO-Z-B" bin-code="DEMO-B-001">
+            <quantity>40</quantity>
+        </stock>
+    </opening-stock>
+</meridian-inventory>

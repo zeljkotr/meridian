@@ -72,7 +72,7 @@ class InventoryStockMovement(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_inventory_movement_quantity"),
         CheckConstraint(
-            "movement_type IN ('receipt', 'issue', 'transfer')",
+            "movement_type IN ('receipt', 'issue', 'transfer', 'adjustment')",
             name="ck_inventory_movement_type",
         ),
     )
@@ -84,6 +84,8 @@ class InventoryStockMovement(Base):
     quantity: Mapped[float] = mapped_column(Numeric(14, 3), nullable=False)
     source_warehouse_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_warehouses.id", ondelete="RESTRICT"))
     destination_warehouse_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_warehouses.id", ondelete="RESTRICT"))
+    source_bin_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_warehouse_bins.id", ondelete="RESTRICT"))
+    destination_bin_id: Mapped[int | None] = mapped_column(ForeignKey("inventory_warehouse_bins.id", ondelete="RESTRICT"))
     reference: Mapped[str | None] = mapped_column(String(120))
     notes: Mapped[str | None] = mapped_column(Text)
     actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
@@ -166,3 +168,20 @@ class InventoryStockReservation(Base):
     consumed_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class InventoryBinStockBalance(Base):
+    __tablename__ = "inventory_bin_stock_balances"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "product_id", "bin_id", name="uq_inventory_bin_stock_balance"),
+        CheckConstraint("quantity >= 0", name="ck_inventory_bin_stock_quantity"),
+        Index("ix_inventory_bin_stock_owner_product", "owner_id", "product_id"),
+        Index("ix_inventory_bin_stock_bin", "bin_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("inventory_products.id", ondelete="RESTRICT"), index=True)
+    bin_id: Mapped[int] = mapped_column(ForeignKey("inventory_warehouse_bins.id", ondelete="RESTRICT"), index=True)
+    quantity: Mapped[float] = mapped_column(Numeric(14, 3), default=0, nullable=False)
+    updated_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

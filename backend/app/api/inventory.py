@@ -18,6 +18,7 @@ from app.models.inventory import (
     InventoryWarehouseZone,
     InventoryWarehouseBin,
     InventoryStockReservation,
+    InventoryBinStockBalance,
 )
 
 router = APIRouter(prefix="/inventory", tags=["Inventory"])
@@ -101,6 +102,8 @@ class MovementCreate(BaseModel):
     quantity: Decimal = Field(gt=0)
     source_warehouse_id: int | None = Field(default=None, gt=0)
     destination_warehouse_id: int | None = Field(default=None, gt=0)
+    source_bin_id: int | None = Field(default=None, gt=0)
+    destination_bin_id: int | None = Field(default=None, gt=0)
     reference: str | None = Field(default=None, max_length=120)
     notes: str | None = None
 
@@ -349,6 +352,52 @@ def update_product(
     user=Depends(get_current_user),
 ):
     item = _get_product(db, user.id, product_id)
+
+    whole_units = {"pcs", "piece", "pieces", "unit"}
+    target_unit = payload.unit.strip().lower()
+    current_unit = (item.unit or "").strip().lower()
+
+    if target_unit in whole_units and current_unit not in whole_units:
+        quantity_records = [
+            (balance.quantity,)
+            for balance in db.query(InventoryStockBalance).filter(
+                InventoryStockBalance.owner_id == user.id,
+                InventoryStockBalance.product_id == item.id,
+            ).all()
+        ]
+        quantity_records += [
+            (balance.quantity,)
+            for balance in db.query(InventoryBinStockBalance).filter(
+                InventoryBinStockBalance.owner_id == user.id,
+                InventoryBinStockBalance.product_id == item.id,
+            ).all()
+        ]
+        quantity_records += [
+            (movement.quantity,)
+            for movement in db.query(InventoryStockMovement).filter(
+                InventoryStockMovement.owner_id == user.id,
+                InventoryStockMovement.product_id == item.id,
+            ).all()
+        ]
+        quantity_records += [
+            (reservation.quantity, reservation.consumed_quantity)
+            for reservation in db.query(InventoryStockReservation).filter(
+                InventoryStockReservation.owner_id == user.id,
+                InventoryStockReservation.product_id == item.id,
+            ).all()
+        ]
+
+        has_fractional_quantity = any(
+            Decimal(str(value or 0)) != Decimal(str(value or 0)).to_integral_value()
+            for record in quantity_records
+            for value in record
+        )
+        if has_fractional_quantity:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot change this product to a whole-number unit while fractional stock history exists. Resolve the quantities first.",
+            )
+
     item.sku = payload.sku.strip()
     item.name = payload.name.strip()
     item.category = payload.category.strip() if payload.category else None
@@ -639,7 +688,7 @@ def create_reservation(
     ).first()
     if (
         _whole_unit_product
-        and (_whole_unit_product.unit or "").strip().lower() in {"pcs", "pieces", "unit"}
+        and (_whole_unit_product.unit or "").strip().lower() in {"pcs", "piece", "pieces", "unit"}
         and Decimal(str(payload.quantity)) != Decimal(str(payload.quantity)).to_integral_value()
     ):
         raise HTTPException(
@@ -822,7 +871,7 @@ def consume_reservation(
             )
 
         if (
-            (product.unit or "").strip().lower() in {"pcs", "pieces", "unit"}
+            (product.unit or "").strip().lower() in {"pcs", "piece", "pieces", "unit"}
             and amount != amount.to_integral_value()
         ):
             raise HTTPException(
@@ -890,45 +939,89 @@ def create_movement(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    _whole_unit_product = db.query(InventoryProduct).filter(
-        InventoryProduct.id == payload.product_id,
-        InventoryProduct.owner_id == user.id,
-    ).first()
+    owner_id = user.id
+    product = _get_product(db, owner_id, payload.product_id)
+    quantity = Decimal(str(payload.quantity))
+
     if (
-        _whole_unit_product
-        and (_whole_unit_product.unit or "").strip().lower() in {"pcs", "pieces", "unit"}
-        and Decimal(str(payload.quantity)) != Decimal(str(payload.quantity)).to_integral_value()
+        (product.unit or "").strip().lower() in {"pcs", "piece", "pieces", "unit"}
+        and quantity != quantity.to_integral_value()
     ):
         raise HTTPException(
             status_code=422,
-            detail=f"Unit '{_whole_unit_product.unit}' accepts whole-number quantities only."
+            detail=f"Unit '{product.unit}' accepts whole-number quantities only.",
         )
-    owner_id = user.id
-    product = _get_product(db, owner_id, payload.product_id)
-    quantity = payload.quantity
 
     source = None
     destination = None
 
     if payload.movement_type == "receipt":
-        if payload.source_warehouse_id is not None or payload.destination_warehouse_id is None:
-            raise HTTPException(status_code=422, detail="Receipt requires only a destination warehouse.")
+        if (
+            payload.source_warehouse_id is not None
+            or payload.destination_warehouse_id is None
+            or payload.source_bin_id is not None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Receipt requires only a destination warehouse.",
+            )
         destination = _get_warehouse(db, owner_id, payload.destination_warehouse_id)
 
     elif payload.movement_type == "issue":
-        if payload.destination_warehouse_id is not None or payload.source_warehouse_id is None:
-            raise HTTPException(status_code=422, detail="Issue requires only a source warehouse.")
+        if (
+            payload.destination_warehouse_id is not None
+            or payload.source_warehouse_id is None
+            or payload.destination_bin_id is not None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Issue requires only a source warehouse.",
+            )
         source = _get_warehouse(db, owner_id, payload.source_warehouse_id)
 
     else:
         if not payload.source_warehouse_id or not payload.destination_warehouse_id:
-            raise HTTPException(status_code=422, detail="Transfer requires source and destination warehouses.")
-        if payload.source_warehouse_id == payload.destination_warehouse_id:
-            raise HTTPException(status_code=422, detail="Source and destination warehouses must differ.")
+            raise HTTPException(
+                status_code=422,
+                detail="Transfer requires source and destination warehouses.",
+            )
+        if (
+            payload.source_warehouse_id == payload.destination_warehouse_id
+            and payload.source_bin_id is None
+            and payload.destination_bin_id is None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Source and destination warehouses must differ.",
+            )
         source = _get_warehouse(db, owner_id, payload.source_warehouse_id)
         destination = _get_warehouse(db, owner_id, payload.destination_warehouse_id)
 
     try:
+        source_bin = None
+        destination_bin = None
+
+        if source:
+            source_bin = _resolve_movement_bin(
+                db, owner_id, source.id, payload.source_bin_id
+            )
+
+        if destination:
+            destination_bin = _resolve_movement_bin(
+                db, owner_id, destination.id, payload.destination_bin_id
+            )
+
+        same_warehouse = bool(
+            source and destination and source.id == destination.id
+        )
+
+        if same_warehouse and source_bin.id == destination_bin.id:
+            raise HTTPException(
+                status_code=422,
+                detail="Source and destination bins must differ.",
+            )
+
+        source_balance = None
         if source:
             source_balance = db.query(InventoryStockBalance).filter(
                 InventoryStockBalance.owner_id == owner_id,
@@ -937,9 +1030,12 @@ def create_movement(
             ).with_for_update().first()
 
             if not source_balance:
-                raise HTTPException(status_code=409, detail="Insufficient stock in the source warehouse.")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Insufficient stock in the source warehouse.",
+                )
 
-            on_hand = Decimal(source_balance.quantity or 0)
+            on_hand = Decimal(str(source_balance.quantity or 0))
             reserved = _active_reserved_quantity(
                 db, owner_id, product.id, source.id
             )
@@ -956,24 +1052,65 @@ def create_movement(
                     },
                 )
 
-            source_balance.quantity = on_hand - quantity
-
-        if destination:
-            destination_balance = db.query(InventoryStockBalance).filter(
-                InventoryStockBalance.owner_id == owner_id,
-                InventoryStockBalance.product_id == product.id,
-                InventoryStockBalance.warehouse_id == destination.id,
+            source_bin_balance = db.query(InventoryBinStockBalance).filter(
+                InventoryBinStockBalance.owner_id == owner_id,
+                InventoryBinStockBalance.product_id == product.id,
+                InventoryBinStockBalance.bin_id == source_bin.id,
             ).with_for_update().first()
 
-            if destination_balance:
-                destination_balance.quantity = Decimal(destination_balance.quantity) + quantity
+            if (
+                source_bin_balance is None
+                or Decimal(str(source_bin_balance.quantity or 0)) < quantity
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Insufficient stock in the selected bin.",
+                )
+
+            source_bin_balance.quantity = (
+                Decimal(str(source_bin_balance.quantity)) - quantity
+            )
+
+            if not same_warehouse:
+                source_balance.quantity = on_hand - quantity
+
+        if destination:
+            destination_bin_balance = db.query(InventoryBinStockBalance).filter(
+                InventoryBinStockBalance.owner_id == owner_id,
+                InventoryBinStockBalance.product_id == product.id,
+                InventoryBinStockBalance.bin_id == destination_bin.id,
+            ).with_for_update().first()
+
+            if destination_bin_balance:
+                destination_bin_balance.quantity = (
+                    Decimal(str(destination_bin_balance.quantity)) + quantity
+                )
             else:
-                db.add(InventoryStockBalance(
+                db.add(InventoryBinStockBalance(
                     owner_id=owner_id,
                     product_id=product.id,
-                    warehouse_id=destination.id,
+                    bin_id=destination_bin.id,
                     quantity=quantity,
                 ))
+
+            if not same_warehouse:
+                destination_balance = db.query(InventoryStockBalance).filter(
+                    InventoryStockBalance.owner_id == owner_id,
+                    InventoryStockBalance.product_id == product.id,
+                    InventoryStockBalance.warehouse_id == destination.id,
+                ).with_for_update().first()
+
+                if destination_balance:
+                    destination_balance.quantity = (
+                        Decimal(str(destination_balance.quantity)) + quantity
+                    )
+                else:
+                    db.add(InventoryStockBalance(
+                        owner_id=owner_id,
+                        product_id=product.id,
+                        warehouse_id=destination.id,
+                        quantity=quantity,
+                    ))
 
         movement = InventoryStockMovement(
             owner_id=owner_id,
@@ -982,6 +1119,8 @@ def create_movement(
             quantity=quantity,
             source_warehouse_id=source.id if source else None,
             destination_warehouse_id=destination.id if destination else None,
+            source_bin_id=source_bin.id if source_bin else None,
+            destination_bin_id=destination_bin.id if destination_bin else None,
             reference=payload.reference,
             notes=payload.notes,
             actor_id=owner_id,
@@ -995,7 +1134,10 @@ def create_movement(
         raise
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Stock update conflict. Please retry.")
+        raise HTTPException(
+            status_code=409,
+            detail="Stock update conflict. Please retry.",
+        )
     except Exception:
         db.rollback()
         raise
@@ -1007,10 +1149,132 @@ def create_movement(
         "quantity": float(movement.quantity),
         "source_warehouse_id": movement.source_warehouse_id,
         "destination_warehouse_id": movement.destination_warehouse_id,
+        "source_bin_id": movement.source_bin_id,
+        "destination_bin_id": movement.destination_bin_id,
         "reference": movement.reference,
         "notes": movement.notes,
         "created_at": movement.created_at,
     }
+
+
+def _get_or_create_unassigned_bin(db, owner_id, warehouse_id):
+    zone = db.query(InventoryWarehouseZone).filter(
+        InventoryWarehouseZone.owner_id == owner_id,
+        InventoryWarehouseZone.warehouse_id == warehouse_id,
+        InventoryWarehouseZone.code == "UNASSIGNED",
+    ).first()
+
+    if zone is None:
+        zone = InventoryWarehouseZone(
+            owner_id=owner_id,
+            warehouse_id=warehouse_id,
+            code="UNASSIGNED",
+            name="Unassigned",
+            description="Default location for legacy and unassigned stock",
+            is_active=True,
+        )
+        db.add(zone)
+        db.flush()
+    elif not zone.is_active:
+        zone.is_active = True
+
+    bin_item = db.query(InventoryWarehouseBin).filter(
+        InventoryWarehouseBin.owner_id == owner_id,
+        InventoryWarehouseBin.warehouse_id == warehouse_id,
+        InventoryWarehouseBin.zone_id == zone.id,
+        InventoryWarehouseBin.code == "UNASSIGNED",
+    ).first()
+
+    if bin_item is None:
+        bin_item = InventoryWarehouseBin(
+            owner_id=owner_id,
+            warehouse_id=warehouse_id,
+            zone_id=zone.id,
+            code="UNASSIGNED",
+            name="Unassigned",
+            description="Default bin for legacy and unassigned stock",
+            is_active=True,
+        )
+        db.add(bin_item)
+        db.flush()
+    elif not bin_item.is_active:
+        bin_item.is_active = True
+
+    return bin_item
+
+
+def _resolve_movement_bin(db, owner_id, warehouse_id, bin_id):
+    if bin_id is None:
+        return _get_or_create_unassigned_bin(db, owner_id, warehouse_id)
+
+    item = db.query(InventoryWarehouseBin).filter(
+        InventoryWarehouseBin.id == bin_id,
+        InventoryWarehouseBin.owner_id == owner_id,
+        InventoryWarehouseBin.warehouse_id == warehouse_id,
+        InventoryWarehouseBin.is_active.is_(True),
+    ).first()
+
+    if item is None:
+        raise HTTPException(status_code=404, detail="Bin not found.")
+
+    zone = db.query(InventoryWarehouseZone).filter(
+        InventoryWarehouseZone.id == item.zone_id,
+        InventoryWarehouseZone.owner_id == owner_id,
+        InventoryWarehouseZone.warehouse_id == warehouse_id,
+        InventoryWarehouseZone.is_active.is_(True),
+    ).first()
+
+    if zone is None:
+        raise HTTPException(status_code=404, detail="Bin zone not found or inactive.")
+
+    return item
+
+
+@router.get("/warehouses/{warehouse_id}/bin-stock")
+def list_warehouse_bin_stock(
+    warehouse_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    _get_warehouse(db, user.id, warehouse_id)
+
+    rows = db.query(
+        InventoryBinStockBalance,
+        InventoryProduct,
+        InventoryWarehouseBin,
+        InventoryWarehouseZone,
+    ).join(
+        InventoryProduct,
+        InventoryProduct.id == InventoryBinStockBalance.product_id,
+    ).join(
+        InventoryWarehouseBin,
+        InventoryWarehouseBin.id == InventoryBinStockBalance.bin_id,
+    ).join(
+        InventoryWarehouseZone,
+        InventoryWarehouseZone.id == InventoryWarehouseBin.zone_id,
+    ).filter(
+        InventoryBinStockBalance.owner_id == user.id,
+        InventoryBinStockBalance.quantity > 0,
+        InventoryWarehouseBin.warehouse_id == warehouse_id,
+    ).order_by(
+        InventoryWarehouseZone.code,
+        InventoryWarehouseBin.code,
+        InventoryProduct.name,
+    ).all()
+
+    return [{
+        "product_id": balance.product_id,
+        "product_name": product.name,
+        "sku": product.sku,
+        "warehouse_id": warehouse_id,
+        "zone_id": zone.id,
+        "zone_code": zone.code,
+        "zone_name": zone.name,
+        "bin_id": bin_item.id,
+        "bin_code": bin_item.code,
+        "bin_name": bin_item.name,
+        "quantity": float(balance.quantity or 0),
+    } for balance, product, bin_item, zone in rows]
 
 
 @router.get("/movements")
@@ -1042,6 +1306,8 @@ def list_movements(
         "quantity": float(movement.quantity),
         "source_warehouse_id": movement.source_warehouse_id,
         "destination_warehouse_id": movement.destination_warehouse_id,
+        "source_bin_id": movement.source_bin_id,
+        "destination_bin_id": movement.destination_bin_id,
         "reference": movement.reference,
         "notes": movement.notes,
         "created_at": movement.created_at,
@@ -1166,6 +1432,20 @@ def deactivate_warehouse_zone(
     user=Depends(get_current_user),
 ):
     item = _get_zone(db, user.id, warehouse_id, zone_id)
+    occupied = db.query(InventoryBinStockBalance.id).join(
+        InventoryWarehouseBin,
+        InventoryWarehouseBin.id == InventoryBinStockBalance.bin_id,
+    ).filter(
+        InventoryBinStockBalance.owner_id == user.id,
+        InventoryWarehouseBin.warehouse_id == warehouse_id,
+        InventoryWarehouseBin.zone_id == zone_id,
+        InventoryBinStockBalance.quantity > 0,
+    ).first()
+    if occupied:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot deactivate a zone containing stock.",
+        )
     item.is_active = False
     db.query(InventoryWarehouseBin).filter(
         InventoryWarehouseBin.owner_id == user.id,
@@ -1255,6 +1535,16 @@ def deactivate_warehouse_bin(
     user=Depends(get_current_user),
 ):
     item = _get_bin(db, user.id, warehouse_id, zone_id, bin_id)
+    occupied = db.query(InventoryBinStockBalance.id).filter(
+        InventoryBinStockBalance.owner_id == user.id,
+        InventoryBinStockBalance.bin_id == bin_id,
+        InventoryBinStockBalance.quantity > 0,
+    ).first()
+    if occupied:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot deactivate a bin containing stock.",
+        )
     item.is_active = False
     db.commit()
     return {"success": True, "id": item.id, "message": "Bin deactivated."}

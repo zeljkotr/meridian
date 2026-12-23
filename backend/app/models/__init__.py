@@ -84,3 +84,14 @@ from app.models.inventory import InventoryWarehouseZone, InventoryWarehouseBin
 __all__ += ["InventoryWarehouseZone", "InventoryWarehouseBin"]
 
 __all__ += ["InventoryStockReservation"]
+
+from app.models.inventory import InventoryBinStockBalance
+
+from app.models.purchase_order import InventoryPurchaseOrder, InventoryPurchaseOrderLine
+__all__ += ["InventoryPurchaseOrder", "InventoryPurchaseOrderLine"]
+
+from app.models.goods_receipt import InventoryGoodsReceipt, InventoryGoodsReceiptLine
+__all__ += ["InventoryGoodsReceipt", "InventoryGoodsReceiptLine"]
+
+from app.models.stock_count import InventoryStockCount, InventoryStockCountLine
+__all__ += ["InventoryStockCount", "InventoryStockCountLine"]

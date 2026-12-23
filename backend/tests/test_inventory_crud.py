@@ -12,6 +12,9 @@ from app.models.inventory import (
     InventoryWarehouse,
     InventoryStockBalance,
     InventoryStockMovement,
+    InventoryWarehouseZone,
+    InventoryWarehouseBin,
+    InventoryBinStockBalance,
 )
 
 
@@ -32,6 +35,9 @@ def inventory_test_env():
             InventoryWarehouse.__table__,
             InventoryStockBalance.__table__,
             InventoryStockMovement.__table__,
+            InventoryWarehouseZone.__table__,
+            InventoryWarehouseBin.__table__,
+            InventoryBinStockBalance.__table__,
         ],
         checkfirst=True,
     )

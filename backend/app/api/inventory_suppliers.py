@@ -17,6 +17,7 @@ router = APIRouter(prefix="/inventory", tags=["Inventory Suppliers"])
 
 class SupplierCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=50)
     contact_person: str | None = Field(default=None, max_length=160)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=60)
@@ -97,6 +98,7 @@ def _relation_or_404(
 def _supplier_dict(item: InventorySupplier):
     return {
         "id": item.id,
+        "code": item.code,
         "name": item.name,
         "contact_person": item.contact_person,
         "email": item.email,
@@ -154,6 +156,7 @@ def list_suppliers(
         term = f"%{search.strip()}%"
         query = query.filter(or_(
             InventorySupplier.name.ilike(term),
+            InventorySupplier.code.ilike(term),
             InventorySupplier.contact_person.ilike(term),
             InventorySupplier.email.ilike(term),
             InventorySupplier.tax_id.ilike(term),
@@ -174,8 +177,14 @@ def create_supplier(
 ):
     data = payload.model_dump()
     data["name"] = data["name"].strip()
+    data["code"] = data["code"].strip().upper() if data["code"] and data["code"].strip() else None
     if not data["name"]:
         raise HTTPException(status_code=422, detail="Supplier name is required.")
+    if data["code"] and db.query(InventorySupplier).filter(
+        InventorySupplier.owner_id == user.id,
+        InventorySupplier.code == data["code"],
+    ).first():
+        raise HTTPException(status_code=409, detail="Supplier code already exists.")
 
     item = InventorySupplier(owner_id=user.id, **data)
     db.add(item)
@@ -203,8 +212,15 @@ def update_supplier(
     item = _supplier_or_404(db, user.id, supplier_id)
     data = payload.model_dump()
     data["name"] = data["name"].strip()
+    data["code"] = data["code"].strip().upper() if data["code"] and data["code"].strip() else None
     if not data["name"]:
         raise HTTPException(status_code=422, detail="Supplier name is required.")
+    if data["code"] and db.query(InventorySupplier).filter(
+        InventorySupplier.owner_id == user.id,
+        InventorySupplier.code == data["code"],
+        InventorySupplier.id != supplier_id,
+    ).first():
+        raise HTTPException(status_code=409, detail="Supplier code already exists.")
 
     for key, value in data.items():
         setattr(item, key, value)

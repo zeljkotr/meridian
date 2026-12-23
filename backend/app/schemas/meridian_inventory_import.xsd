@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified">
+
+    <xs:simpleType name="CodeType">
+        <xs:restriction base="xs:string">
+            <xs:minLength value="1"/>
+            <xs:maxLength value="100"/>
+            <xs:whiteSpace value="collapse"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:simpleType name="CurrencyType">
+        <xs:restriction base="xs:string">
+            <xs:pattern value="[A-Z]{3}"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:simpleType name="NonNegativeDecimal">
+        <xs:restriction base="xs:decimal">
+            <xs:minInclusive value="0"/>
+            <xs:totalDigits value="18"/>
+            <xs:fractionDigits value="4"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:simpleType name="PositiveInteger">
+        <xs:restriction base="xs:positiveInteger">
+            <xs:maxInclusive value="36500"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:simpleType name="UnitType">
+        <xs:restriction base="xs:string">
+            <xs:minLength value="1"/>
+            <xs:maxLength value="30"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:simpleType name="BooleanType">
+        <xs:restriction base="xs:string">
+            <xs:enumeration value="true"/>
+            <xs:enumeration value="false"/>
+        </xs:restriction>
+    </xs:simpleType>
+
+    <xs:complexType name="SupplierType">
+        <xs:sequence>
+            <xs:element name="name" type="xs:string"/>
+            <xs:element name="contact-person" type="xs:string" minOccurs="0"/>
+            <xs:element name="email" type="xs:string" minOccurs="0"/>
+            <xs:element name="phone" type="xs:string" minOccurs="0"/>
+            <xs:element name="website" type="xs:anyURI" minOccurs="0"/>
+            <xs:element name="tax-id" type="xs:string" minOccurs="0"/>
+            <xs:element name="address" type="xs:string" minOccurs="0"/>
+            <xs:element name="city" type="xs:string" minOccurs="0"/>
+            <xs:element name="country" type="xs:string" minOccurs="0"/>
+            <xs:element name="payment-term-days" type="xs:nonNegativeInteger" minOccurs="0"/>
+            <xs:element name="notes" type="xs:string" minOccurs="0"/>
+        </xs:sequence>
+        <xs:attribute name="code" type="CodeType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="ProductType">
+        <xs:sequence>
+            <xs:element name="name" type="xs:string"/>
+            <xs:element name="category" type="xs:string" minOccurs="0"/>
+            <xs:element name="description" type="xs:string" minOccurs="0"/>
+            <xs:element name="unit" type="UnitType"/>
+            <xs:element name="unit-cost" type="NonNegativeDecimal"/>
+            <xs:element name="currency" type="CurrencyType"/>
+            <xs:element name="reorder-level" type="NonNegativeDecimal"/>
+            <xs:element name="active" type="BooleanType"/>
+        </xs:sequence>
+        <xs:attribute name="sku" type="CodeType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="ProductSupplierType">
+        <xs:sequence>
+            <xs:element name="supplier-sku" type="xs:string" minOccurs="0"/>
+            <xs:element name="unit-cost" type="NonNegativeDecimal"/>
+            <xs:element name="currency" type="CurrencyType"/>
+            <xs:element name="moq" type="NonNegativeDecimal"/>
+            <xs:element name="lead-time-days" type="xs:nonNegativeInteger"/>
+            <xs:element name="preferred" type="BooleanType"/>
+            <xs:element name="active" type="BooleanType" minOccurs="0"/>
+        </xs:sequence>
+        <xs:attribute name="sku" type="CodeType" use="required"/>
+        <xs:attribute name="supplier-code" type="CodeType" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="BinType">
+        <xs:attribute name="code" type="CodeType" use="required"/>
+        <xs:attribute name="name" type="xs:string" use="optional"/>
+    </xs:complexType>
+
+    <xs:complexType name="ZoneType">
+        <xs:sequence>
+            <xs:element name="bins">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="bin" type="BinType" minOccurs="1" maxOccurs="1000"/>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:sequence>
+        <xs:attribute name="code" type="CodeType" use="required"/>
+        <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="WarehouseType">
+        <xs:sequence>
+            <xs:element name="location" type="xs:string" minOccurs="0"/>
+            <xs:element name="zones">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="zone" type="ZoneType" minOccurs="1" maxOccurs="500"/>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:sequence>
+        <xs:attribute name="code" type="CodeType" use="required"/>
+        <xs:attribute name="name" type="xs:string" use="required"/>
+    </xs:complexType>
+
+    <xs:complexType name="OpeningStockType">
+        <xs:sequence>
+            <xs:element name="quantity" type="NonNegativeDecimal"/>
+        </xs:sequence>
+        <xs:attribute name="sku" type="CodeType" use="required"/>
+        <xs:attribute name="warehouse-code" type="CodeType" use="required"/>
+        <xs:attribute name="zone-code" type="CodeType" use="optional"/>
+        <xs:attribute name="bin-code" type="CodeType" use="optional"/>
+    </xs:complexType>
+
+    <xs:element name="meridian-inventory">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="metadata">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="source" type="xs:string"/>
+                            <xs:element name="description" type="xs:string" minOccurs="0"/>
+                            <xs:element name="created-at" type="xs:dateTime" minOccurs="0"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+
+                <xs:element name="suppliers">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="supplier" type="SupplierType" minOccurs="0" maxOccurs="10000"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+
+                <xs:element name="products">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="product" type="ProductType" minOccurs="0" maxOccurs="50000"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+
+                <xs:element name="product-suppliers">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="product-supplier" type="ProductSupplierType" minOccurs="0" maxOccurs="50000"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+
+                <xs:element name="warehouses">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="warehouse" type="WarehouseType" minOccurs="0" maxOccurs="1000"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+
+                <xs:element name="opening-stock">
+                    <xs:complexType>
+                        <xs:sequence>
+                            <xs:element name="stock" type="OpeningStockType" minOccurs="0" maxOccurs="100000"/>
+                        </xs:sequence>
+                    </xs:complexType>
+                </xs:element>
+            </xs:sequence>
+            <xs:attribute name="version" use="required" fixed="1.0"/>
+        </xs:complexType>
+
+        <xs:key name="SupplierCodes">
+            <xs:selector xpath="suppliers/supplier"/>
+            <xs:field xpath="@code"/>
+        </xs:key>
+
+        <xs:key name="ProductSKUs">
+            <xs:selector xpath="products/product"/>
+            <xs:field xpath="@sku"/>
+        </xs:key>
+
+        <xs:key name="WarehouseCodes">
+            <xs:selector xpath="warehouses/warehouse"/>
+            <xs:field xpath="@code"/>
+        </xs:key>
+
+        <xs:unique name="ProductSupplierRelations">
+            <xs:selector xpath="product-suppliers/product-supplier"/>
+            <xs:field xpath="@sku"/>
+            <xs:field xpath="@supplier-code"/>
+        </xs:unique>
+
+        <xs:keyref name="ProductSupplierProductReference" refer="ProductSKUs">
+            <xs:selector xpath="product-suppliers/product-supplier"/>
+            <xs:field xpath="@sku"/>
+        </xs:keyref>
+
+        <xs:keyref name="ProductSupplierSupplierReference" refer="SupplierCodes">
+            <xs:selector xpath="product-suppliers/product-supplier"/>
+            <xs:field xpath="@supplier-code"/>
+        </xs:keyref>
+
+        <xs:keyref name="OpeningStockProductReference" refer="ProductSKUs">
+            <xs:selector xpath="opening-stock/stock"/>
+            <xs:field xpath="@sku"/>
+        </xs:keyref>
+
+        <xs:keyref name="OpeningStockWarehouseReference" refer="WarehouseCodes">
+            <xs:selector xpath="opening-stock/stock"/>
+            <xs:field xpath="@warehouse-code"/>
+        </xs:keyref>
+    </xs:element>
+</xs:schema>

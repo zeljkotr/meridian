@@ -5904,8 +5904,10 @@ const stats = {
 
 
 const inventoryState = {
- dashboard: {}, products: [], warehouses: [], stock: [], availability: [], reservations: [], movements: [],
- suppliers: [], productSuppliers: [], selectedSupplierProductId: null,
+ dashboard: {}, products: [], warehouses: [], stock: [], binStock: [], availability: [], reservations: [], movements: [],
+ suppliers: [], productSuppliers: [], purchaseOrders: [], selectedSupplierProductId: null,
+ goodsReceipts: [], receivingOrder: null, receivingBins: [],
+ reorderSuggestions: [],
  selectedWarehouseId: null, selectedZoneId: null, zones: [], bins: [],
  currency: "RSD"
 };
@@ -5938,7 +5940,28 @@ function inventoryMessage(message, error=false){
  node.setAttribute("role",error?"alert":"status");
 }
 
+function inventoryProductFeedback(message,error=false){
+ const previous=document.getElementById("inventoryProductFeedbackToast");
+ if(previous)previous.remove();
+ const node=document.createElement("div");
+ node.id="inventoryProductFeedbackToast";
+ node.textContent=message;
+ node.setAttribute("role",error?"alert":"status");
+ node.setAttribute("aria-live",error?"assertive":"polite");
+ node.style.cssText=[
+  "position:fixed","top:20px","right:20px","z-index:20000",
+  "max-width:min(520px,calc(100vw - 40px))","padding:14px 20px",
+  "border-radius:8px","font-weight:700","font-size:14px",
+  "line-height:1.5","box-shadow:0 8px 28px #0003",
+  "color:#fff","background:"+(error?"#b42318":"#16804a")
+ ].join(";");
+ document.body.appendChild(node);
+ setTimeout(()=>node.remove(),6000);
+}
+
 function createInventoryPage(){
+ let inventoryXmlFile=null;
+ let inventoryXmlPreview=null;
  let section=document.getElementById("inventory");
  if(section)return section;
 
@@ -6106,6 +6129,19 @@ function createInventoryPage(){
    <p class="muted" style="margin:0">Barcode scanning and labels</p>
    <div style="margin-top:12px;font-weight:600">Open module →</div>
   </button>
+  <button type="button" class="card" data-inventory-open="xml" style="text-align:left;cursor:pointer;min-height:125px;padding:20px">
+   <div style="margin-bottom:14px">
+    <div style="height:112px;display:flex;align-items:center;justify-content:center">
+     <svg viewBox="0 0 180 150" role="img" aria-label="XML data exchange" style="width:150px;height:100px;max-width:100%;display:block" fill="rgba(51,190,210,.10)" stroke="#61d5e2" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M38 18h70l34 34v80H38zM108 18v34h34"/>
+      <path d="m69 69-17 14 17 14M111 69l17 14-17 14M99 63 81 103"/>
+     </svg>
+    </div>
+   </div>
+   <h3 style="margin:0 0 7px;height:48px;min-height:48px;display:flex;align-items:center">XML Import / Export</h3>
+   <p class="muted" style="margin:0">Exchange inventory data using MERIDIAN XML format</p>
+   <div style="margin-top:12px;font-weight:600">Open module →</div>
+  </button>
   <button type="button" class="card" data-inventory-open="reports" style="text-align:left;cursor:pointer;min-height:125px;padding:20px">
    <div style="margin-bottom:14px">
      <div style="height:112px;display:flex;align-items:center;justify-content:center;background:transparent;border:0;border-radius:0;overflow:visible;position:relative">
@@ -6135,7 +6171,7 @@ function createInventoryPage(){
  </div>
  <div data-inventory-view="products" hidden>
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><h2 style="margin:0">Products</h2><button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button></div>
-  <div id="inventoryProductModal" hidden style="position:fixed;inset:0;z-index:10050;background:#10182799;display:none;place-items:center;padding:20px;overflow-y:auto">
+  <div id="inventoryProductModal" hidden style="position:fixed;inset:0;z-index:10070;background:#10182799;display:none;place-items:center;padding:20px;overflow-y:auto">
    <div class="card" style="width:100%;max-width:560px;max-height:calc(100vh - 40px);overflow-y:auto;box-shadow:0 20px 60px #0004">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
      <h2 id="inventoryProductFormTitle" style="margin:0">Add Product</h2>
@@ -6156,7 +6192,25 @@ function createInventoryPage(){
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
      <div>
       <label for="inventoryProductUnit" style="display:block;font-weight:600;margin-bottom:5px">Unit *</label>
-      <input id="inventoryProductUnit" name="unit" placeholder="pcs, kg, litre..." value="pcs" required>
+      <select id="inventoryProductUnit" name="unit" required>
+       <option value="pcs">pcs — Pieces</option>
+       <option value="piece">piece — Piece</option>
+       <option value="pieces">pieces — Pieces</option>
+       <option value="unit">unit — Unit</option>
+       <option value="kg">kg — Kilogram</option>
+       <option value="g">g — Gram</option>
+       <option value="ton">ton — Tonne</option>
+       <option value="l">l — Litre</option>
+       <option value="ml">ml — Millilitre</option>
+       <option value="m">m — Metre</option>
+       <option value="cm">cm — Centimetre</option>
+       <option value="box">box — Box</option>
+       <option value="pack">pack — Pack</option>
+       <option value="set">set — Set</option>
+       <option value="pair">pair — Pair</option>
+       <option value="hour">hour — Hour</option>
+       <option value="day">day — Day</option>
+      </select>
      </div>
      <div>
       <label for="inventoryProductUnitCost" style="display:block;font-weight:600;margin-bottom:5px">Unit Cost</label>
@@ -6172,11 +6226,67 @@ function createInventoryPage(){
      <select id="inventoryProductWarehouse" name="warehouse_id">
       <option value="">Select Warehouse</option>
      </select>
+     <button type="button" id="inventoryProductAddWarehouseToggle" class="secondary" style="margin-top:7px">+ Add Warehouse</button>
+     <div id="inventoryProductAddWarehousePanel" hidden style="margin-top:9px;padding:12px;border:1px solid var(--border,#e5e7eb);border-radius:7px">
+      <div style="display:grid;gap:8px">
+       <input id="inventoryProductNewWarehouseCode" placeholder="Warehouse Code" maxlength="50">
+       <input id="inventoryProductNewWarehouseName" placeholder="Warehouse Name" maxlength="160">
+       <input id="inventoryProductNewWarehouseLocation" placeholder="Location (optional)" maxlength="255">
+       <button type="button" id="inventoryProductCreateWarehouse" class="btn">Create & Select Warehouse</button>
+      </div>
+     </div>
     </div>
     <div id="inventoryProductInitialStockField">
      <label id="inventoryProductQuantityLabel" for="inventoryProductInitialQuantity" style="display:block;font-weight:600;margin-bottom:5px">Initial Quantity</label>
      <input id="inventoryProductInitialQuantity" name="initial_quantity" type="number" min="0" step="0.001" value="0">
      <small id="inventoryProductQuantityHelp" class="muted">Initial stock will be recorded in the selected warehouse.</small>
+    </div>
+    <div style="border-top:1px solid var(--border,#e5e7eb);padding-top:14px;margin-top:4px">
+     <h3 style="margin:0 0 10px">Supplier &amp; Purchasing (Optional)</h3>
+     <div style="display:grid;gap:10px">
+      <div>
+       <label for="inventoryProductInlineSupplier" style="display:block;font-weight:600;margin-bottom:5px">Supplier</label>
+       <select id="inventoryProductInlineSupplier" name="inline_supplier_id">
+        <option value="">No supplier selected</option>
+       </select>
+       <button type="button" id="inventoryProductAddSupplierToggle" class="secondary" style="margin-top:7px">+ Add Supplier</button>
+       <div id="inventoryProductAddSupplierPanel" hidden style="margin-top:9px;padding:12px;border:1px solid var(--border,#e5e7eb);border-radius:7px">
+        <div style="display:grid;gap:8px">
+         <input id="inventoryProductNewSupplierName" placeholder="Supplier Name" maxlength="200">
+         <input id="inventoryProductNewSupplierContact" placeholder="Contact Person" maxlength="160">
+         <input id="inventoryProductNewSupplierEmail" type="email" placeholder="Email">
+         <input id="inventoryProductNewSupplierPhone" placeholder="Phone">
+         <button type="button" id="inventoryProductCreateSupplier" class="btn">Create & Select Supplier</button>
+        </div>
+       </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+       <div>
+        <label style="display:block;font-weight:600;margin-bottom:5px">Supplier Product Code</label>
+        <input name="inline_supplier_sku" maxlength="100" placeholder="Supplier SKU">
+       </div>
+       <div>
+        <label style="display:block;font-weight:600;margin-bottom:5px">Purchase Price</label>
+        <input name="inline_purchase_price" type="number" min="0" step="0.0001" value="0">
+       </div>
+       <div>
+        <label style="display:block;font-weight:600;margin-bottom:5px">Currency</label>
+        <input name="inline_currency" maxlength="3" minlength="3" placeholder="System base currency">
+       </div>
+       <div>
+        <label style="display:block;font-weight:600;margin-bottom:5px">Minimum Order Quantity</label>
+        <input name="inline_minimum_order_quantity" type="number" min="0" step="0.001" value="0">
+       </div>
+       <div>
+        <label style="display:block;font-weight:600;margin-bottom:5px">Lead Time (Days)</label>
+        <input name="inline_lead_time_days" type="number" min="0" step="1" placeholder="Optional">
+       </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:9px">
+       <input type="checkbox" name="inline_is_preferred" style="width:auto">
+       Preferred Supplier
+      </label>
+     </div>
     </div>
     <div>
      <label for="inventoryProductDescription" style="display:block;font-weight:600;margin-bottom:5px">Description</label>
@@ -6186,6 +6296,7 @@ function createInventoryPage(){
      <input type="checkbox" name="is_active" checked style="width:auto">
      Active
     </label>
+    <div id="inventoryProductFormStatus" hidden role="alert" aria-live="assertive" style="padding:10px 12px;border-radius:6px;background:#fee2e2;color:#991b1b;font-weight:600"></div>
     <div style="display:flex;gap:9px;flex-wrap:wrap">
      <button id="inventoryProductSubmit" type="submit" class="btn">Save Product</button>
      <button id="inventoryProductEditCancel" type="button" class="secondary" data-product-edit-cancel hidden>Cancel</button>
@@ -6283,6 +6394,25 @@ function createInventoryPage(){
    </div>
   </div>
   <div class="card" style="margin-top:18px">
+   <h2>Bin Stock Details</h2>
+   <div class="table-wrap" style="overflow-x:auto">
+    <table>
+     <thead><tr><th>SKU</th><th>Product</th><th>Warehouse</th><th>Zone</th><th>Bin</th><th>Quantity</th></tr></thead>
+     <tbody id="inventoryBinStockRows"><tr><td colspan="6">Loading bin stock...</td></tr></tbody>
+    </table>
+   </div>
+  </div>
+  <div class="card" style="margin-top:18px">
+   <h2>Warehouse / Bin Reconciliation</h2>
+   <p class="muted">Compares physical warehouse balances with the sum of quantities assigned to bins.</p>
+   <div class="table-wrap" style="overflow-x:auto">
+    <table>
+     <thead><tr><th>Product</th><th>Warehouse</th><th>Warehouse Qty</th><th>Bin Qty</th><th>Difference</th><th>Status</th></tr></thead>
+     <tbody id="inventoryStockReconciliationRows"><tr><td colspan="6">Loading reconciliation...</td></tr></tbody>
+    </table>
+   </div>
+  </div>
+  <div class="card" style="margin-top:18px">
    <h2>Create Stock Reservation</h2>
    <p class="muted">Reserve available stock for an order or another business process.</p>
    <form id="inventoryReservationForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:start">
@@ -6318,7 +6448,15 @@ function createInventoryPage(){
     </select>
     <input name="quantity" type="number" min="0.001" step="0.001" placeholder="Quantity" required>
     <select name="source_warehouse_id"><option value="">Source Warehouse (for issue/transfer)</option></select>
+    <div class="inventory-movement-source-location">
+     <select name="source_zone_id"><option value="">Source Zone</option></select>
+     <select name="source_bin_id"><option value="">Source Bin</option></select>
+    </div>
     <select name="destination_warehouse_id"><option value="">Destination Warehouse (for receipt/transfer)</option></select>
+    <div class="inventory-movement-destination-location">
+     <select name="destination_zone_id"><option value="">Destination Zone</option></select>
+     <select name="destination_bin_id"><option value="">Destination Bin</option></select>
+    </div>
     <input name="reference" placeholder="Reference Number (optional)" maxlength="120">
     <textarea name="notes" placeholder="Notes (optional)" rows="2"></textarea>
     <button type="submit" class="btn">Post Stock Movement</button>
@@ -6384,13 +6522,110 @@ function createInventoryPage(){
  </div>
 
  <div data-inventory-view="purchasing" hidden>
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><h2 style="margin:0">Purchasing & Orders</h2><button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button></div>
-  <div class="card"><p class="muted">Purchase requests, purchase orders, supplier pricing and order tracking will be implemented in the Purchasing phase.</p><span class="badge">Planned module</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+   <h2 style="margin:0">Purchasing & Orders</h2>
+   <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" class="secondary" data-po-refresh>Refresh Orders</button>
+    <button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button>
+   </div>
+  </div>
+  <div class="card" style="margin-bottom:18px">
+   <h3 style="margin-top:0">Create Purchase Order</h3>
+   <form id="inventoryPurchaseOrderForm">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px">
+     <label>Supplier<select name="supplier_id" required><option value="">Select supplier</option></select></label>
+     <label>Warehouse<select name="warehouse_id" required><option value="">Select warehouse</option></select></label>
+     <label>Order Number<input name="order_number" maxlength="80" placeholder="Automatic if blank"></label>
+     <label>Order Date<input name="order_date" type="date" required></label>
+     <label>Expected Date<input name="expected_date" type="date"></label>
+     <label>Currency<input name="currency" minlength="3" maxlength="3" value="RSD" required></label>
+    </div>
+    <h4 style="margin:18px 0 8px">Order Lines</h4>
+    <div id="inventoryPurchaseOrderLines" style="display:grid;gap:10px">
+     <div data-po-line class="grid" style="grid-template-columns:minmax(220px,2fr) minmax(100px,1fr) minmax(120px,1fr) auto;gap:8px;align-items:end">
+      <label>Product<select data-po-product required><option value="">Select product</option></select></label>
+      <label>Quantity<input data-po-quantity type="number" min="0.001" step="0.001" value="1" required></label>
+      <label>Unit Price<input data-po-price type="number" min="0" step="0.0001" placeholder="Supplier price"></label>
+      <button type="button" class="secondary" data-po-remove-line>Remove</button>
+     </div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
+     <button type="button" class="secondary" data-po-add-line>Add Product Line</button>
+     <label style="flex:1;min-width:220px">Notes<input name="notes" placeholder="Optional order notes"></label>
+     <button type="submit" id="inventoryPurchaseOrderSubmit">Create Draft Order</button>
+    </div>
+   </form>
+  </div>
+  <div class="card">
+   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <h3 style="margin:0">Purchase Orders</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+     <select id="inventoryPurchaseOrderStatusFilter" aria-label="Filter by status">
+      <option value="">All statuses</option><option value="draft">Draft</option><option value="submitted">Submitted</option><option value="cancelled">Cancelled</option>
+     </select>
+     <select id="inventoryPurchaseOrderSupplierFilter" aria-label="Filter by supplier"><option value="">All suppliers</option></select>
+    </div>
+   </div>
+   <div class="table-wrap" style="overflow-x:auto;margin-top:14px">
+    <table>
+     <thead><tr><th>Order</th><th>Supplier</th><th>Warehouse</th><th>Order Date</th><th>Expected</th><th>Status</th><th>Total</th><th>Actions</th></tr></thead>
+     <tbody id="inventoryPurchaseOrdersRows"><tr><td colspan="8" class="muted">Loading purchase orders...</td></tr></tbody>
+    </table>
+   </div>
+   <div id="inventoryPurchaseOrderDetails" style="margin-top:16px"></div>
+  </div>
  </div>
 
  <div data-inventory-view="receiving" hidden>
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><h2 style="margin:0">Goods Receiving</h2><button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button></div>
-  <div class="card"><p class="muted">Goods receipt processing, received quantities, discrepancies and supplier returns will be implemented in the Goods Receiving phase.</p><span class="badge">Planned module</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+   <h2 style="margin:0">Goods Receiving</h2>
+   <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" class="secondary" data-gr-refresh>Refresh</button>
+    <button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button>
+   </div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+   <h3 style="margin-top:0">Register Goods Receipt</h3>
+   <form id="inventoryGoodsReceiptForm">
+    <div class="form-grid">
+     <label>Purchase Order
+      <select name="purchase_order_id" id="inventoryReceivingOrder" required>
+       <option value="">Select submitted purchase order</option>
+      </select>
+     </label>
+     <label>Received Date
+      <input type="date" name="received_date" required>
+     </label>
+     <label>Supplier Delivery Reference
+      <input type="text" name="supplier_reference" maxlength="120" placeholder="Delivery note / supplier reference">
+     </label>
+     <label>Notes
+      <input type="text" name="notes" maxlength="1000" placeholder="Optional receipt notes">
+     </label>
+    </div>
+    <div id="inventoryReceivingOrderInfo" class="muted" style="margin:12px 0">Select a purchase order to load its outstanding items.</div>
+    <div class="table-wrap" style="overflow-x:auto">
+     <table>
+      <thead><tr><th>SKU</th><th>Product</th><th>Unit</th><th>Ordered</th><th>Received</th><th>Remaining</th><th>Receive Now</th><th>Destination Bin</th></tr></thead>
+      <tbody id="inventoryReceivingLines"><tr><td colspan="8" class="muted">No purchase order selected.</td></tr></tbody>
+     </table>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px">
+     <button type="submit" id="inventoryGoodsReceiptSubmit" disabled>Post Goods Receipt</button>
+    </div>
+   </form>
+  </div>
+  <div class="card">
+   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <h3 style="margin:0">Goods Receipt History</h3>
+   </div>
+   <div class="table-wrap" style="overflow-x:auto;margin-top:12px">
+    <table>
+     <thead><tr><th>Receipt</th><th>Purchase Order</th><th>Supplier</th><th>Received Date</th><th>Supplier Reference</th><th>Items</th></tr></thead>
+     <tbody id="inventoryGoodsReceiptsRows"><tr><td colspan="6" class="muted">Loading receipts...</td></tr></tbody>
+    </table>
+   </div>
+  </div>
  </div>
 
  <div data-inventory-view="counts" hidden>
@@ -6399,8 +6634,45 @@ function createInventoryPage(){
  </div>
 
  <div data-inventory-view="reorder" hidden>
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><h2 style="margin:0">Reorder Management</h2><button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button></div>
-  <div class="card"><p class="muted">Reorder rules, minimum stock levels, suggested purchase quantities and replenishment alerts will be implemented in the Reorder phase.</p><span class="badge">Planned module</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+   <div><h2 style="margin:0">Reorder Management</h2><p class="muted" style="margin:5px 0 0">Stock replenishment suggestions based on available stock, reservations and open purchase orders.</p></div>
+   <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" class="secondary" data-reorder-refresh>Refresh</button>
+    <button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button>
+   </div>
+  </div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px">
+   <div class="card"><div class="metric-label">Reorder Suggestions</div><div class="metric" id="reorderTotal">0</div></div>
+   <div class="card"><div class="metric-label">Critical Items</div><div class="metric" id="reorderCritical">0</div></div>
+   <div class="card"><div class="metric-label">Without Supplier</div><div class="metric" id="reorderNoSupplier">0</div></div>
+   <div class="card"><div class="metric-label">Selected Items</div><div class="metric" id="reorderSelected">0</div></div>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+   <div style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
+    <label style="min-width:190px;flex:1">Warehouse
+     <select id="inventoryReorderWarehouse"><option value="">All warehouses</option></select>
+    </label>
+    <label style="min-width:190px;flex:1">Supplier
+     <select id="inventoryReorderSupplier"><option value="">All suppliers</option></select>
+    </label>
+    <button type="button" data-reorder-filter>Apply Filters</button>
+   </div>
+  </div>
+  <div class="card">
+   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+    <div><h3 style="margin:0">Suggested Replenishment</h3><p class="muted" style="margin:4px 0 0">Select items with an active supplier to create grouped purchase orders.</p></div>
+    <button type="button" data-reorder-create>Create Purchase Orders</button>
+   </div>
+   <div style="overflow-x:auto">
+    <table style="width:100%;min-width:1250px">
+     <thead><tr>
+      <th><input type="checkbox" id="inventoryReorderSelectAll" aria-label="Select all eligible suggestions"></th>
+      <th>Priority</th><th>Product</th><th>Warehouse</th><th>Physical</th><th>Reserved</th><th>Available</th><th>Reorder Level</th><th>Open PO</th><th>Suggested Qty</th><th>Supplier</th><th>Unit Price</th><th>MOQ</th><th>Lead Time</th><th>Bin Difference</th>
+     </tr></thead>
+     <tbody id="inventoryReorderRows"><tr><td colspan="15" class="muted">Open Reorder Management to load suggestions.</td></tr></tbody>
+    </table>
+   </div>
+  </div>
  </div>
 
  <div data-inventory-view="barcode" hidden>
@@ -6411,6 +6683,38 @@ function createInventoryPage(){
  <div data-inventory-view="reports" hidden>
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px"><h2 style="margin:0">Inventory Reports</h2><button type="button" class="secondary" data-inventory-home>Back to Inventory Dashboard</button></div>
   <div class="card"><p class="muted">Inventory valuation, stock movement, stock ageing and inventory performance reports will be implemented in the Reports phase.</p><span class="badge">Planned module</span></div>
+ </div>
+ <div data-inventory-view="xml" hidden>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+   <h2 style="margin:0">XML Import / Export</h2>
+   <button type="button" class="secondary" data-inventory-home>Back to Inventory Menu</button>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+   <h3>Export Inventory</h3>
+   <p class="muted">Export supported inventory master data and opening stock into a MERIDIAN XML file.</p>
+   <button type="button" class="primary" data-inventory-xml-export>Export Inventory XML</button>
+  </div>
+  <div class="card" style="margin-bottom:16px">
+   <h3>Import Inventory</h3>
+   <p class="muted">Select a MERIDIAN XML file. Preview validates the file and identifies errors and duplicates before any data is imported.</p>
+   <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input type="file" id="inventoryXmlFile" accept=".xml,text/xml,application/xml">
+    <button type="button" class="secondary" data-inventory-xml-preview>Preview Import</button>
+    <button type="button" class="primary" data-inventory-xml-confirm disabled>Confirm Import</button>
+   </div>
+   <div id="inventoryXmlPreview" style="margin-top:18px" aria-live="polite"></div>
+  </div>
+  <div class="card">
+   <h3>XML v1 — Supported Data</h3>
+   <ul>
+    <li>Suppliers and supplier business codes</li>
+    <li>Products and product-supplier relations</li>
+    <li>Warehouses, zones and storage bins</li>
+    <li>Opening stock by warehouse and bin location</li>
+   </ul>
+   <p class="muted">Purchase orders, goods receipts and stock counts are not included in XML v1. Existing records are not overwritten; duplicates are reported. Import requires Preview and explicit confirmation.</p>
+  </div>
+ </div>
  </div>
 `;
 
@@ -6445,10 +6749,21 @@ function createInventoryPage(){
    counts:"Stock Count & Adjustments",
    reorder:"Reorder Management",
    barcode:"Barcode Operations",
-   reports:"Inventory Reports"
+   reports:"Inventory Reports",
+   xml:"XML Import / Export"
   };
   const pageTitle=document.getElementById("pageTitle");
   if(pageTitle)pageTitle.textContent=inventoryTitles[name]||"Inventory & Warehouse";
+  if(name==="purchasing"){
+   renderInventoryPurchasing();
+   loadInventoryPurchasing();
+  }
+  if(name==="receiving"){
+   loadInventoryReceiving();
+  }
+  if(name==="reorder"){
+   loadInventoryReorder();
+  }
 
   section.scrollIntoView({behavior:"smooth",block:"start"});
  }
@@ -6457,7 +6772,7 @@ function createInventoryPage(){
   history.replaceState({...history.state,page:"inventory",inventoryView:"home"},"",window.location.href);
  }
 
- section.addEventListener("click",event=>{
+ section.addEventListener("click",async event=>{
   const open=event.target.closest("[data-inventory-open]");
   if(open){
    showInventoryView(open.dataset.inventoryOpen);
@@ -6468,6 +6783,239 @@ function createInventoryPage(){
    return;
   }
   if(event.target.closest("[data-inventory-refresh]"))loadInventoryData();
+  if(event.target.closest("[data-po-refresh]"))loadInventoryPurchasing();
+  if(event.target.closest("[data-gr-refresh]"))loadInventoryReceiving();
+  if(event.target.closest("[data-reorder-refresh]")){
+   loadInventoryReorder();
+   return;
+  }
+  if(event.target.closest("[data-reorder-filter]")){
+   loadInventoryReorder();
+   return;
+  }
+  if(event.target.closest("[data-reorder-create]")){
+   await createInventoryReorderPurchaseOrders();
+   return;
+  }
+  if(event.target.closest("#inventoryReorderSelectAll")){
+   const checked=event.target.checked;
+   section.querySelectorAll("[data-reorder-select]:not(:disabled)").forEach(input=>input.checked=checked);
+   const count=section.querySelectorAll("[data-reorder-select]:checked").length;
+   const selectedNode=document.getElementById("reorderSelected");
+   if(selectedNode)selectedNode.textContent=count;
+   return;
+  }
+  if(event.target.matches("[data-reorder-select]")){
+   const count=section.querySelectorAll("[data-reorder-select]:checked").length;
+   const selectedNode=document.getElementById("reorderSelected");
+   if(selectedNode)selectedNode.textContent=count;
+  }
+  if(event.target.closest("[data-po-add-line]")){
+   addInventoryPurchaseOrderLine();
+   return;
+  }
+  const removeLine=event.target.closest("[data-po-remove-line]");
+  if(removeLine){
+   const rows=section.querySelectorAll("[data-po-line]");
+   if(rows.length>1)removeLine.closest("[data-po-line]").remove();
+   return;
+  }
+  const orderAction=event.target.closest("[data-po-status]");
+  if(orderAction){
+   const orderId=Number(orderAction.dataset.orderId);
+   const status=orderAction.dataset.poStatus;
+   if(!orderId||!status)return;
+   orderAction.disabled=true;
+   try{
+    await api(`/inventory/purchase-orders/${orderId}/status`,{
+     method:"PATCH",body:JSON.stringify({status})
+    });
+    inventoryMessage(`Purchase order ${status} successfully.`);
+    await loadInventoryPurchasing();
+   }catch(error){
+    inventoryMessage(error.message||"Could not update purchase order.",true);
+   }finally{
+    orderAction.disabled=false;
+   }
+  }
+ });
+
+ section.addEventListener("change",event=>{
+  if(event.target.id==="inventoryPurchaseOrderStatusFilter"||event.target.id==="inventoryPurchaseOrderSupplierFilter"){
+   loadInventoryPurchasing();
+  }
+  if(event.target.id==="inventoryReceivingOrder"){
+   loadInventoryReceivingOrder(event.target.value);
+  }
+ });
+ section.addEventListener("change",event=>{
+  if(event.target.id==="inventoryXmlFile"){
+   inventoryXmlFile=event.target.files?.[0]||null;
+   inventoryXmlPreview=null;
+   const confirmButton=section.querySelector("[data-inventory-xml-confirm]");
+   if(confirmButton)confirmButton.disabled=true;
+   const panel=section.querySelector("#inventoryXmlPreview");
+   if(panel)panel.replaceChildren();
+  }
+ });
+
+ function renderInventoryXmlPreview(result){
+  const panel=section.querySelector("#inventoryXmlPreview");
+  if(!panel)return;
+  panel.replaceChildren();
+
+  const addText=(tag,value)=>{
+   const node=document.createElement(tag);
+   node.textContent=String(value);
+   panel.appendChild(node);
+   return node;
+  };
+
+  addText("h4","Import Preview");
+  addText("p",`Format: ${result.format||"Unknown"}`);
+  addText("p",`Validation: ${result.valid?"Passed":"Failed"}`);
+
+  const counts=result.counts||{};
+  addText("h4","Records found");
+  const countList=document.createElement("ul");
+  Object.entries(counts).forEach(([name,count])=>{
+   const item=document.createElement("li");
+   item.textContent=`${name}: ${count}`;
+   countList.appendChild(item);
+  });
+  panel.appendChild(countList);
+
+  const addItems=(heading,items)=>{
+   if(!Array.isArray(items)||!items.length)return;
+   addText("h4",heading);
+   const list=document.createElement("ul");
+   items.forEach(value=>{
+    const item=document.createElement("li");
+    item.textContent=typeof value==="string"?value:JSON.stringify(value);
+    list.appendChild(item);
+   });
+   panel.appendChild(list);
+  };
+  addItems("Validation Errors",result.errors);
+  addItems("Duplicates",result.duplicates);
+
+  if(result.valid&&result.sha256){
+   addText("p","Preview is valid. Confirm Import to proceed with this exact file.");
+  }
+ }
+
+ section.addEventListener("click",async event=>{
+  const exportButton=event.target.closest("[data-inventory-xml-export]");
+  const previewButton=event.target.closest("[data-inventory-xml-preview]");
+  const confirmButton=event.target.closest("[data-inventory-xml-confirm]");
+  if(!exportButton&&!previewButton&&!confirmButton)return;
+
+  const buttons=[exportButton,previewButton,confirmButton].filter(Boolean);
+  buttons.forEach(button=>button.disabled=true);
+
+  try{
+   if(exportButton){
+    const token=localStorage.getItem("office_token")||"";
+    const response=await fetch(API+"/inventory/export/xml",{
+     headers:token?{Authorization:"Bearer "+token}:{}
+    });
+    if(!response.ok){
+     const body=await response.text();
+     let message=body;
+     try{const parsed=JSON.parse(body);message=parsed.detail?.message||parsed.detail||body;}catch(_){}
+     throw new Error(message||"XML export failed.");
+    }
+    const blob=await response.blob();
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement("a");
+    link.href=url;
+    link.download=`meridian-inventory-${new Date().toISOString().slice(0,10)}.xml`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    inventoryMessage("Inventory XML export completed.");
+   }
+
+   if(previewButton){
+    const input=section.querySelector("#inventoryXmlFile");
+    const file=input?.files?.[0];
+    if(!file)throw new Error("Select an XML file first.");
+    inventoryXmlFile=file;
+    const formData=new FormData();
+    formData.append("file",file,file.name);
+    const result=await api("/inventory/import/xml/preview",{
+     method:"POST",body:formData
+    });
+    inventoryXmlPreview=result.valid&&result.sha256?result:null;
+    renderInventoryXmlPreview(result);
+    const button=section.querySelector("[data-inventory-xml-confirm]");
+    if(button)button.disabled=!inventoryXmlPreview;
+    inventoryMessage(result.valid?"XML preview completed. Review the results before confirming.":"XML validation failed. Review the errors.",!result.valid);
+   }
+
+   if(confirmButton){
+    const file=section.querySelector("#inventoryXmlFile")?.files?.[0];
+    if(!file||!inventoryXmlPreview?.sha256||!inventoryXmlPreview.valid){
+     throw new Error("Run a successful Preview before confirming the import.");
+    }
+    if(file!==inventoryXmlFile)throw new Error("The selected file has changed. Run Preview again.");
+
+    const formData=new FormData();
+    formData.append("file",file,file.name);
+    const result=await api(
+     "/inventory/import/xml/confirm?expected_sha256="+encodeURIComponent(inventoryXmlPreview.sha256),
+     {method:"POST",body:formData}
+    );
+
+    inventoryXmlPreview=null;
+    inventoryXmlFile=null;
+    const input=section.querySelector("#inventoryXmlFile");
+    if(input)input.value="";
+    const confirmControl=section.querySelector("[data-inventory-xml-confirm]");
+    if(confirmControl)confirmControl.disabled=true;
+
+    const panel=section.querySelector("#inventoryXmlPreview");
+    if(panel){
+     panel.replaceChildren();
+     const heading=document.createElement("h4");
+     heading.textContent="Import Completed";
+     const details=document.createElement("p");
+     details.textContent=`Created: ${JSON.stringify(result.created??{})} | Skipped: ${JSON.stringify(result.skipped??{})}`;
+     panel.append(heading,details);
+    }
+    inventoryMessage("Inventory XML import completed successfully.");
+    try{await loadInventoryData();}
+    catch(refreshError){inventoryMessage("Import completed, but refreshing the inventory view failed: "+(refreshError.message||"Unknown error"),true);}
+   }
+  }catch(error){
+   inventoryMessage(error.message||"XML operation failed.",true);
+  }finally{
+   buttons.forEach(button=>button.disabled=false);
+   const confirmControl=section.querySelector("[data-inventory-xml-confirm]");
+   if(confirmControl&&!inventoryXmlPreview)confirmControl.disabled=true;
+  }
+ });
+
+ section.addEventListener("submit",event=>{
+  if(event.target.id==="inventoryGoodsReceiptForm"){
+   submitInventoryGoodsReceipt(event);
+  }
+ });
+
+ section.addEventListener("click",async event=>{
+  const detailsButton=event.target.closest("[data-po-details]");
+  if(!detailsButton)return;
+  const order=inventoryState.purchaseOrders.find(item=>Number(item.id)===Number(detailsButton.dataset.poDetails));
+  const target=document.getElementById("inventoryPurchaseOrderDetails");
+  if(!order||!target)return;
+  target.innerHTML=`<h4>Order Details — ${safe(order.order_number)}</h4>
+   <p class="muted">${safe(order.supplier_name||"")} · ${safe(order.warehouse_name||"")} · ${safe(order.currency)}</p>
+   <div class="table-wrap" style="overflow-x:auto"><table>
+    <thead><tr><th>SKU</th><th>Product</th><th>Quantity</th><th>Received</th><th>Unit Price</th><th>Line Total</th></tr></thead>
+    <tbody>${(order.lines||[]).map(line=>`<tr><td>${safe(line.product_sku||"")}</td><td>${safe(line.product_name||"")}</td><td>${safe(line.quantity)}</td><td>${safe(line.received_quantity)}</td><td>${Number(line.unit_price||0).toLocaleString()} ${safe(order.currency)}</td><td>${Number(line.line_total||0).toLocaleString()} ${safe(order.currency)}</td></tr>`).join("")}</tbody>
+   </table></div>
+   ${order.notes?`<p>${safe(order.notes)}</p>`:""}`;
  });
 
  section.addEventListener("keydown",event=>{
@@ -6514,6 +7062,22 @@ function createInventoryPage(){
     document.getElementById("inventoryProductFormTitle").textContent="Add Product";
     document.getElementById("inventoryProductSubmit").textContent="Save Product";
     document.getElementById("inventoryProductEditCancel").hidden=false;
+    document.body.appendChild(document.getElementById("inventoryProductModal"));
+    const cancelButton=document.getElementById("inventoryProductEditCancel");
+    cancelButton.onclick=()=>{
+     const productForm=document.getElementById("inventoryProductForm");
+     if(productForm){
+      productForm.reset();
+      productForm.dataset.editId="";
+      productForm.elements.unit.value="pcs";
+      document.getElementById("inventoryProductFormTitle").textContent="Add Product";
+      document.getElementById("inventoryProductSubmit").textContent="Save Product";
+      cancelButton.hidden=true;
+     }
+     const modal=document.getElementById("inventoryProductModal");
+     modal.hidden=true;
+     modal.style.display="none";
+    };
     document.getElementById("inventoryProductModal").hidden=false;
     document.getElementById("inventoryProductModal").style.display="grid";
     form.elements.sku.focus();
@@ -6820,20 +7384,66 @@ function createInventoryPage(){
     form.elements.name.value=item.name||"";
     form.elements.category.value=item.category||"";
     form.elements.description.value=item.description||"";
-    form.elements.unit.value=item.unit||"pcs";
+    const existingUnit=String(item.unit||"pcs").trim();
+    if(!Array.from(form.elements.unit.options).some(option=>option.value===existingUnit)){
+     form.elements.unit.add(new Option(existingUnit,existingUnit));
+    }
+    form.elements.unit.value=existingUnit;
     form.elements.unit_cost.value=String(item.unit_cost??0);
     form.elements.reorder_level.value=String(item.reorder_level??0);
     form.elements.is_active.checked=Boolean(item.is_active);
     form.elements.warehouse_id.value=String(item.warehouse_id??"");
     form.elements.initial_quantity.value="0";
+    form.elements.initial_quantity.step=["pcs","piece","pieces","unit"].includes(String(item.unit||"pcs").trim().toLowerCase())?"1":"0.001";
     document.getElementById("inventoryProductInitialStockField").hidden=false;
     document.getElementById("inventoryProductQuantityLabel").textContent="Add Stock Quantity";
     document.getElementById("inventoryProductQuantityHelp").textContent="Enter an additional quantity to receive into the selected warehouse. Existing stock will be preserved.";
 
     form.dataset.editId=String(item.id);
+
+    form.elements.inline_supplier_id.value="";
+    form.elements.inline_supplier_sku.value="";
+    form.elements.inline_purchase_price.value="0";
+    form.elements.inline_currency.value=inventoryState.currency||"RSD";
+    form.elements.inline_minimum_order_quantity.value="0";
+    form.elements.inline_lead_time_days.value="";
+    form.elements.inline_is_preferred.checked=false;
+
+    try{
+     const relations=await api(`/inventory/products/${item.id}/suppliers`);
+     if(Array.isArray(relations)&&relations.length){
+      const selectedRelation=relations.find(relation=>relation.is_preferred)||relations[0];
+      form.elements.inline_supplier_id.value=String(selectedRelation.supplier_id);
+      form.elements.inline_supplier_sku.value=selectedRelation.supplier_sku||"";
+      form.elements.inline_purchase_price.value=String(selectedRelation.purchase_price??0);
+      form.elements.inline_currency.value=selectedRelation.currency||inventoryState.currency||"RSD";
+      form.elements.inline_minimum_order_quantity.value=String(selectedRelation.minimum_order_quantity??0);
+      form.elements.inline_lead_time_days.value=selectedRelation.lead_time_days==null?"":String(selectedRelation.lead_time_days);
+      form.elements.inline_is_preferred.checked=Boolean(selectedRelation.is_preferred);
+     }
+    }catch(supplierError){
+     inventoryProductFeedback("Product loaded, but supplier details could not be loaded: "+(supplierError.message||"Unknown error"),true);
+    }
+
     document.getElementById("inventoryProductFormTitle").textContent="Edit Product";
     document.getElementById("inventoryProductSubmit").textContent="Save Changes";
     document.getElementById("inventoryProductEditCancel").hidden=false;
+    document.body.appendChild(document.getElementById("inventoryProductModal"));
+    const cancelButton=document.getElementById("inventoryProductEditCancel");
+    cancelButton.onclick=()=>{
+     const productForm=document.getElementById("inventoryProductForm");
+     if(productForm){
+      productForm.reset();
+      productForm.dataset.editId="";
+      productForm.elements.unit.value="pcs";
+      document.getElementById("inventoryProductFormTitle").textContent="Add Product";
+      document.getElementById("inventoryProductSubmit").textContent="Save Product";
+      cancelButton.hidden=true;
+     }
+     const modal=document.getElementById("inventoryProductModal");
+     modal.hidden=true;
+     modal.style.display="none";
+    };
     document.getElementById("inventoryProductModal").hidden=false;
     document.getElementById("inventoryProductModal").style.display="grid";
     form.elements.sku.focus();
@@ -6896,30 +7506,152 @@ function createInventoryPage(){
    loadInventoryProductSuppliers(productId);
   }
   if(event.target.name==="movement_type"){
-   const form=event.target.form;
-   const type=event.target.value;
-   form.elements.source_warehouse_id.required=type!=="receipt";
-   form.elements.destination_warehouse_id.required=type!=="issue";
+   updateInventoryMovementFields(event.target.form);
   }
  });
 
  section.addEventListener("change",async event=>{
-  const select=event.target.closest("#inventoryBinZoneSelect");
+  const target=event.target;
+  const movementSide=target.name?.startsWith("source_")?"source":
+   target.name?.startsWith("destination_")?"destination":null;
+  if(movementSide && ["warehouse_id","zone_id"].some(s=>target.name===`${movementSide}_${s}`)){
+   await loadInventoryMovementSide(movementSide);
+   return;
+  }
+  const select=target.closest("#inventoryBinZoneSelect");
   if(!select)return;
   inventoryState.selectedZoneId=Number(select.value)||null;
   await loadInventoryWarehouseBins();
  });
 
- section.addEventListener("submit",async event=>{
+ document.addEventListener("click",async event=>{
+  const target=event.target;
+  if(target.closest("[data-product-add]")){
+   const productForm=document.getElementById("inventoryProductForm");
+   if(productForm){
+    productForm.elements.inline_currency.value=inventoryState.currency||"";
+    productForm.elements.inline_supplier_id.value="";
+    productForm.elements.warehouse_id.value="";
+    document.getElementById("inventoryProductAddSupplierPanel").hidden=true;
+    document.getElementById("inventoryProductAddWarehousePanel").hidden=true;
+   }
+  }
+
+  if(target.closest("#inventoryProductAddSupplierToggle")){
+   const panel=document.getElementById("inventoryProductAddSupplierPanel");
+   panel.hidden=!panel.hidden;
+   return;
+  }
+
+  if(target.closest("#inventoryProductAddWarehouseToggle")){
+   const panel=document.getElementById("inventoryProductAddWarehousePanel");
+   panel.hidden=!panel.hidden;
+   return;
+  }
+
+  if(target.closest("#inventoryProductCreateSupplier")){
+   const button=document.getElementById("inventoryProductCreateSupplier");
+   const name=document.getElementById("inventoryProductNewSupplierName").value.trim();
+   if(!name){
+    inventoryProductFeedback("Enter a supplier name.",true);
+    return;
+   }
+   button.disabled=true;
+   try{
+    const created=await api("/inventory/suppliers",{
+     method:"POST",
+     body:JSON.stringify({
+      name,
+      contact_person:document.getElementById("inventoryProductNewSupplierContact").value.trim()||null,
+      email:document.getElementById("inventoryProductNewSupplierEmail").value.trim()||null,
+      phone:document.getElementById("inventoryProductNewSupplierPhone").value.trim()||null,
+      payment_terms_days:0
+     })
+    });
+    await loadInventoryData();
+    const supplierId=Number(created?.id);
+    if(!supplierId)throw new Error("Supplier was created, but its ID was not returned.");
+    document.getElementById("inventoryProductInlineSupplier").value=String(supplierId);
+    document.getElementById("inventoryProductAddSupplierPanel").hidden=true;
+    document.getElementById("inventoryProductNewSupplierName").value="";
+    document.getElementById("inventoryProductNewSupplierContact").value="";
+    document.getElementById("inventoryProductNewSupplierEmail").value="";
+    document.getElementById("inventoryProductNewSupplierPhone").value="";
+    inventoryProductFeedback("Supplier created and selected.");
+   }catch(error){
+    inventoryProductFeedback(error.message||"Supplier creation failed.",true);
+   }finally{
+    button.disabled=false;
+   }
+   return;
+  }
+
+  if(target.closest("#inventoryProductCreateWarehouse")){
+   const button=document.getElementById("inventoryProductCreateWarehouse");
+   const code=document.getElementById("inventoryProductNewWarehouseCode").value.trim();
+   const name=document.getElementById("inventoryProductNewWarehouseName").value.trim();
+   if(!code||!name){
+    inventoryProductFeedback("Enter both warehouse code and name.",true);
+    return;
+   }
+   button.disabled=true;
+   try{
+    const created=await api("/inventory/warehouses",{
+     method:"POST",
+     body:JSON.stringify({
+      code,
+      name,
+      location:document.getElementById("inventoryProductNewWarehouseLocation").value.trim()||null
+     })
+    });
+    await loadInventoryData();
+    const warehouseId=Number(created?.id);
+    if(!warehouseId)throw new Error("Warehouse was created, but its ID was not returned.");
+    document.getElementById("inventoryProductWarehouse").value=String(warehouseId);
+    document.getElementById("inventoryProductAddWarehousePanel").hidden=true;
+    document.getElementById("inventoryProductNewWarehouseCode").value="";
+    document.getElementById("inventoryProductNewWarehouseName").value="";
+    document.getElementById("inventoryProductNewWarehouseLocation").value="";
+    inventoryProductFeedback("Warehouse created and selected.");
+   }catch(error){
+    inventoryProductFeedback(error.message||"Warehouse creation failed.",true);
+   }finally{
+    button.disabled=false;
+   }
+   return;
+  }
+ });
+
+ document.addEventListener("submit",async event=>{
   const form=event.target;
-  if(!["inventoryProductForm","inventoryWarehouseForm","inventoryMovementForm","inventorySupplierForm","inventoryProductSupplierForm","inventoryZoneForm","inventoryBinForm","inventoryReservationForm"].includes(form.id))return;
+  if(!["inventoryProductForm","inventoryWarehouseForm","inventoryMovementForm","inventorySupplierForm","inventoryProductSupplierForm","inventoryZoneForm","inventoryBinForm","inventoryReservationForm","inventoryPurchaseOrderForm"].includes(form.id))return;
   event.preventDefault();
   const submit=form.querySelector('button[type="submit"]');
   submit.disabled=true;
   try{
    const values=Object.fromEntries(new FormData(form).entries());
    let endpoint="",payload={},method="POST";
-   if(form.id==="inventorySupplierForm"){
+   if(form.id==="inventoryPurchaseOrderForm"){
+    const lines=[...form.querySelectorAll("[data-po-line]")].map(row=>({
+     product_id:Number(row.querySelector("[data-po-product]").value),
+     quantity:Number(row.querySelector("[data-po-quantity]").value),
+     unit_price:row.querySelector("[data-po-price]").value===""?null:Number(row.querySelector("[data-po-price]").value)
+    }));
+    if(!lines.length||lines.some(line=>!line.product_id||!Number.isFinite(line.quantity)||line.quantity<=0)){
+     throw new Error("Select a product and enter a valid quantity for every order line.");
+    }
+    endpoint="/inventory/purchase-orders";
+    payload={
+     supplier_id:Number(values.supplier_id),
+     warehouse_id:Number(values.warehouse_id),
+     order_number:values.order_number.trim()||null,
+     order_date:values.order_date,
+     expected_date:values.expected_date||null,
+     currency:values.currency.trim().toUpperCase(),
+     notes:values.notes.trim()||null,
+     lines
+    };
+   }else if(form.id==="inventorySupplierForm"){
     endpoint="/inventory/suppliers";
     payload={
      name:values.name.trim(),
@@ -7000,6 +7732,8 @@ function createInventoryPage(){
      quantity:Number(values.quantity),
      source_warehouse_id:values.movement_type==="receipt"?null:Number(values.source_warehouse_id)||null,
      destination_warehouse_id:values.movement_type==="issue"?null:Number(values.destination_warehouse_id)||null,
+     source_bin_id:values.movement_type==="receipt"?null:Number(values.source_bin_id)||null,
+     destination_bin_id:values.movement_type==="issue"?null:Number(values.destination_bin_id)||null,
      reference:values.reference.trim()||null,
      notes:values.notes.trim()||null
     };
@@ -7007,10 +7741,10 @@ function createInventoryPage(){
    if(form.id==="inventoryProductForm"){
     const stockQuantity=Number(values.initial_quantity||0);
     const productUnit=String(values.unit||"").trim().toLowerCase();
-    const wholeNumberUnits=new Set(["pcs","pieces","unit"]);
+    const wholeNumberUnits=new Set(["pcs","piece","pieces","unit"]);
     if(!Number.isFinite(stockQuantity)||stockQuantity<0)throw new Error("Stock quantity cannot be negative.");
     if(wholeNumberUnits.has(productUnit) && !Number.isInteger(stockQuantity)){
-     throw new Error("Stock quantity must be a whole number for units pcs, pieces, or unit.");
+     throw new Error("Stock quantity must be a whole number for units pcs, piece, pieces, or unit.");
     }
     if(stockQuantity>0 && !Number(values.warehouse_id)){
      throw new Error("Select a warehouse for the stock receipt.");
@@ -7047,23 +7781,90 @@ function createInventoryPage(){
       document.getElementById("inventoryProductInitialStockField").hidden=false;
       document.getElementById("inventoryProductQuantityLabel").textContent="Add Stock Quantity";
       document.getElementById("inventoryProductQuantityHelp").textContent="Stock receipt failed. Correct the issue and retry the stock receipt through Stock Movements.";
-      inventoryMessage("Product was saved, but stock could not be recorded: "+(stockError.message||"Unknown error")+".",true);
+      const stockErrorMessage="Product was saved, but stock could not be recorded: "+(stockError.message||"Unknown error")+".";
+      inventoryProductFeedback(stockErrorMessage,true);
+      const status=document.getElementById("inventoryProductFormStatus");
+      if(status){
+       status.textContent=stockErrorMessage;
+       status.hidden=false;
+       status.style.display="block";
+       status.style.visibility="visible";
+      }
+      const modal=document.getElementById("inventoryProductModal");
+      if(modal){modal.hidden=false;modal.style.display="grid";}
       await loadInventoryData();
       return;
      }
     }
    }
 
-   form.reset();
    if(form.id==="inventoryProductForm"){
+    const savedProductId=Number(savedResult?.id)||productEditId;
+    if(!savedProductId)throw new Error("Product was saved, but its ID could not be determined.");
+
+    // Preserve the saved product ID and prevent duplicate product or stock creation on retry.
+    form.dataset.editId=String(savedProductId);
+    form.elements.initial_quantity.value="0";
+
+    const inlineSupplierId=Number(form.elements.inline_supplier_id.value)||null;
+    if(inlineSupplierId){
+     try{
+      const relations=await api(`/inventory/products/${savedProductId}/suppliers`);
+      const existingRelation=(Array.isArray(relations)?relations:[]).find(
+       relation=>Number(relation.supplier_id)===inlineSupplierId
+      );
+      const relationPayload={
+       supplier_sku:form.elements.inline_supplier_sku.value.trim()||null,
+       purchase_price:Number(form.elements.inline_purchase_price.value||0),
+       currency:form.elements.inline_currency.value.trim().toUpperCase(),
+       minimum_order_quantity:Number(form.elements.inline_minimum_order_quantity.value||0),
+       lead_time_days:form.elements.inline_lead_time_days.value===""?null:Number(form.elements.inline_lead_time_days.value),
+       is_preferred:form.elements.inline_is_preferred.checked,
+       notes:null
+      };
+      if(existingRelation){
+       await api(`/inventory/products/${savedProductId}/suppliers/${existingRelation.id}`,{
+        method:"PUT",body:JSON.stringify(relationPayload)
+       });
+      }else{
+       await api(`/inventory/products/${savedProductId}/suppliers`,{
+        method:"POST",
+        body:JSON.stringify({supplier_id:inlineSupplierId,...relationPayload})
+       });
+      }
+     }catch(supplierError){
+      const supplierErrorMessage="Product was saved, but its supplier could not be linked: "+(supplierError.message||"Unknown error")+". Retry to complete the supplier link; the product and stock will not be duplicated.";
+      document.getElementById("inventoryProductFormTitle").textContent="Edit Product";
+      document.getElementById("inventoryProductSubmit").textContent="Save Changes";
+      document.getElementById("inventoryProductEditCancel").hidden=false;
+      inventoryProductFeedback(supplierErrorMessage,true);
+      const status=document.getElementById("inventoryProductFormStatus");
+      if(status){
+       status.textContent=supplierErrorMessage;
+       status.hidden=false;
+       status.style.display="block";
+       status.style.visibility="visible";
+      }
+      const modal=document.getElementById("inventoryProductModal");
+      if(modal){modal.hidden=false;modal.style.display="grid";}
+      return;
+     }
+    }
+    await loadInventoryData();
+    inventoryProductFeedback(productEditId?"Product updated successfully.":"Product created successfully.");
+    form.reset();
     form.dataset.editId="";
     form.elements.unit.value="pcs";
     document.getElementById("inventoryProductFormTitle").textContent="Add Product";
     document.getElementById("inventoryProductSubmit").textContent="Save Product";
     document.getElementById("inventoryProductEditCancel").hidden=true;
+    const productStatus=document.getElementById("inventoryProductFormStatus");
+    if(productStatus){productStatus.textContent="";productStatus.hidden=true;productStatus.style.display="none";}
     document.getElementById("inventoryProductModal").hidden=true;
     document.getElementById("inventoryProductModal").style.display="none";
+    return;
    }
+   form.reset();
    if(form.id==="inventorySupplierForm")form.reset();
    if(form.id==="inventoryProductSupplierForm"){
     form.reset();
@@ -7088,17 +7889,35 @@ function createInventoryPage(){
     await loadInventoryWarehouseLocations();
     return;
    }
-   inventoryMessage("Operation completed successfully.");
+   if(form.id!=="inventoryProductForm"){
+    inventoryMessage("Operation completed successfully.");
+   }
    await loadInventoryData();
+   if(form.id==="inventoryPurchaseOrderForm"){
+    await loadInventoryPurchasing();
+   }
   }catch(error){
-   inventoryMessage(error.message||"Inventory operation failed.",true);
+   const errorMessage=error.message||"Inventory operation failed.";
+   if(form.id==="inventoryProductForm"){
+    inventoryProductFeedback(errorMessage,true);
+    const status=document.getElementById("inventoryProductFormStatus");
+    if(status){
+     status.textContent=errorMessage;
+     status.hidden=false;
+     status.style.display="block";
+     status.style.visibility="visible";
+    }
+    const modal=document.getElementById("inventoryProductModal");
+    if(modal){modal.hidden=false;modal.style.display="grid";}
+   }else{
+    inventoryMessage(errorMessage,true);
+   }
   }finally{
    submit.disabled=false;
   }
  });
  const movementForm=section.querySelector("#inventoryMovementForm");
- movementForm.elements.source_warehouse_id.required=false;
- movementForm.elements.destination_warehouse_id.required=true;
+ updateInventoryMovementFields(movementForm);
  return section;
 }
 
@@ -7288,10 +8107,18 @@ function renderInventoryData(){
    supplierProductSelect.value="";
   }
  }
+ const supplierOptions='<option value="">Select Supplier</option>'+
+  inventoryState.suppliers.filter(x=>x.is_active).map(x=>`<option value="${x.id}">${safe(x.name)}</option>`).join("");
  const supplierSelect=document.querySelector('#inventoryProductSupplierForm [name="supplier_id"]');
- if(supplierSelect){
-  supplierSelect.innerHTML='<option value="">Select Supplier</option>'+
+ if(supplierSelect)supplierSelect.innerHTML=supplierOptions;
+ const inlineSupplierSelect=document.getElementById("inventoryProductInlineSupplier");
+ if(inlineSupplierSelect){
+  const selected=inlineSupplierSelect.value;
+  inlineSupplierSelect.innerHTML='<option value="">No supplier selected</option>'+
    inventoryState.suppliers.filter(x=>x.is_active).map(x=>`<option value="${x.id}">${safe(x.name)}</option>`).join("");
+  if(inventoryState.suppliers.some(x=>x.is_active&&String(x.id)===selected)){
+   inlineSupplierSelect.value=selected;
+  }
  }
  const relationBody=document.getElementById("inventoryProductSuppliersRows");
  if(relationBody&&!inventoryState.selectedSupplierProductId){
@@ -7317,6 +8144,53 @@ function renderInventoryData(){
     <td>${low?'<span style="color:#d97706">Low Available Stock</span>':'Available'}</td>
    </tr>`;
   }).join("")||'<tr><td colspan="9">No stock balances recorded.</td></tr>';
+
+ const binStockRows=document.getElementById("inventoryBinStockRows");
+ if(binStockRows){
+  binStockRows.innerHTML=inventoryState.binStock.map(row=>`<tr>
+   <td>${safe(row.sku)}</td>
+   <td>${safe(row.product_name)}</td>
+   <td>${safe(inventoryState.warehouses.find(w=>Number(w.id)===Number(row.warehouse_id))?.name||"")}</td>
+   <td>${safe(row.zone_code)} — ${safe(row.zone_name)}</td>
+   <td>${safe(row.bin_code)} — ${safe(row.bin_name)}</td>
+   <td>${Number(row.quantity||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td>
+  </tr>`).join("")||'<tr><td colspan="6">No bin stock balances recorded.</td></tr>';
+ }
+
+ const reconciliation=new Map();
+ inventoryState.stock.forEach(row=>{
+  const key=`${row.warehouse_id}:${row.product_id}`;
+  reconciliation.set(key,{
+   product:row.product_name,sku:row.sku,warehouse:row.warehouse_name,
+   warehouseQty:Number(row.quantity||0),binQty:0
+  });
+ });
+ inventoryState.binStock.forEach(row=>{
+  const key=`${row.warehouse_id}:${row.product_id}`;
+  if(!reconciliation.has(key)){
+   reconciliation.set(key,{
+    product:row.product_name,sku:row.sku,
+    warehouse:inventoryState.warehouses.find(w=>Number(w.id)===Number(row.warehouse_id))?.name||"",
+    warehouseQty:0,binQty:0
+   });
+  }
+  reconciliation.get(key).binQty+=Number(row.quantity||0);
+ });
+ const reconciliationRows=document.getElementById("inventoryStockReconciliationRows");
+ if(reconciliationRows){
+  reconciliationRows.innerHTML=[...reconciliation.values()].map(row=>{
+   const difference=row.warehouseQty-row.binQty;
+   const matched=Math.abs(difference)<0.0005;
+   return `<tr>
+    <td>${safe(row.sku)} — ${safe(row.product)}</td>
+    <td>${safe(row.warehouse)}</td>
+    <td>${row.warehouseQty.toLocaleString(undefined,{maximumFractionDigits:3})}</td>
+    <td>${row.binQty.toLocaleString(undefined,{maximumFractionDigits:3})}</td>
+    <td>${difference.toLocaleString(undefined,{maximumFractionDigits:3})}</td>
+    <td>${matched?'<span style="color:#15803d">Reconciled</span>':'<span style="color:#dc2626;font-weight:600">Mismatch</span>'}</td>
+   </tr>`;
+  }).join("")||'<tr><td colspan="6">No stock balances available for reconciliation.</td></tr>';
+ }
 
  const reservationProductSelect=document.querySelector('#inventoryReservationForm [name="product_id"]');
  const reservationWarehouseSelect=document.querySelector('#inventoryReservationForm [name="warehouse_id"]');
@@ -7395,6 +8269,468 @@ function renderInventoryData(){
  if(destinationSelect)destinationSelect.innerHTML='<option value="">Destination Warehouse (for receipt/transfer)</option>'+warehouseOptions;
 }
 
+function updateInventoryMovementFields(form){
+ if(!form)return;
+ const type=form.elements.movement_type.value;
+ const sourceActive=type!=="receipt";
+ const destinationActive=type!=="issue";
+ form.elements.source_warehouse_id.required=sourceActive;
+ form.elements.destination_warehouse_id.required=destinationActive;
+ form.querySelector(".inventory-movement-source-location").hidden=!sourceActive;
+ form.querySelector(".inventory-movement-destination-location").hidden=!destinationActive;
+ form.elements.source_zone_id.required=sourceActive;
+ form.elements.source_bin_id.required=sourceActive;
+ form.elements.destination_zone_id.required=destinationActive;
+ form.elements.destination_bin_id.required=destinationActive;
+}
+
+async function loadInventoryMovementSide(side){
+ const form=document.getElementById("inventoryMovementForm");
+ if(!form)return;
+ const warehouseId=Number(form.elements[`${side}_warehouse_id`].value)||null;
+ const zoneSelect=form.elements[`${side}_zone_id`];
+ const binSelect=form.elements[`${side}_bin_id`];
+ const previousZone=Number(zoneSelect.value)||null;
+ zoneSelect.innerHTML='<option value="">Select Zone</option>';
+ binSelect.innerHTML='<option value="">Select Bin</option>';
+ if(!warehouseId)return;
+
+ const zones=await api(`/inventory/warehouses/${warehouseId}/zones`);
+ zoneSelect.innerHTML='<option value="">Select Zone</option>'+
+  (zones||[]).map(z=>`<option value="${z.id}">${safe(z.code)} — ${safe(z.name)}</option>`).join("");
+ const zoneId=(zones||[]).some(z=>z.id===previousZone)?previousZone:(zones||[])[0]?.id;
+ if(!zoneId)return;
+ zoneSelect.value=String(zoneId);
+
+ const bins=await api(`/inventory/warehouses/${warehouseId}/bins?zone_id=${zoneId}`);
+ binSelect.innerHTML='<option value="">Select Bin</option>'+
+  (bins||[]).map(b=>`<option value="${b.id}">${safe(b.code)} — ${safe(b.name)}</option>`).join("");
+}
+
+function inventoryPurchaseOrderLineMarkup(){
+ const products=inventoryState.products.filter(item=>item.is_active!==false);
+ return `<div data-po-line class="grid" style="grid-template-columns:minmax(220px,2fr) minmax(100px,1fr) minmax(120px,1fr) auto;gap:8px;align-items:end">
+  <label>Product<select data-po-product required><option value="">Select product</option>${products.map(p=>`<option value="${p.id}">${safe(p.sku)} — ${safe(p.name)}</option>`).join("")}</select></label>
+  <label>Quantity<input data-po-quantity type="number" min="0.001" step="0.001" value="1" required></label>
+  <label>Unit Price<input data-po-price type="number" min="0" step="0.0001" placeholder="Supplier price"></label>
+  <button type="button" class="secondary" data-po-remove-line>Remove</button>
+ </div>`;
+}
+
+function addInventoryPurchaseOrderLine(){
+ const container=document.getElementById("inventoryPurchaseOrderLines");
+ if(!container)return;
+ container.insertAdjacentHTML("beforeend",inventoryPurchaseOrderLineMarkup());
+}
+
+function renderInventoryPurchasing(){
+ const form=document.getElementById("inventoryPurchaseOrderForm");
+ if(!form)return;
+ const supplierSelect=form.elements.supplier_id;
+ const warehouseSelect=form.elements.warehouse_id;
+ const supplierFilter=document.getElementById("inventoryPurchaseOrderSupplierFilter");
+ const activeSuppliers=inventoryState.suppliers.filter(item=>item.is_active!==false);
+ const activeWarehouses=inventoryState.warehouses.filter(item=>item.is_active!==false);
+ const supplierOptions=activeSuppliers.map(item=>`<option value="${item.id}">${safe(item.name)}</option>`).join("");
+ const warehouseOptions=activeWarehouses.map(item=>`<option value="${item.id}">${safe(item.code||"")} — ${safe(item.name)}</option>`).join("");
+ const supplierValue=supplierSelect.value;
+ const filterValue=supplierFilter?.value||"";
+ supplierSelect.innerHTML='<option value="">Select supplier</option>'+supplierOptions;
+ warehouseSelect.innerHTML='<option value="">Select warehouse</option>'+warehouseOptions;
+ if(activeSuppliers.some(item=>String(item.id)===supplierValue))supplierSelect.value=supplierValue;
+ if(supplierFilter){
+  supplierFilter.innerHTML='<option value="">All suppliers</option>'+supplierOptions;
+  if(activeSuppliers.some(item=>String(item.id)===filterValue))supplierFilter.value=filterValue;
+ }
+ form.querySelectorAll("[data-po-product]").forEach(select=>{
+  const selected=select.value;
+  select.innerHTML='<option value="">Select product</option>'+inventoryState.products.filter(p=>p.is_active!==false).map(p=>`<option value="${p.id}">${safe(p.sku)} — ${safe(p.name)}</option>`).join("");
+  if(inventoryState.products.some(p=>String(p.id)===selected))select.value=selected;
+ });
+ if(!form.elements.order_date.value)form.elements.order_date.value=new Date().toISOString().slice(0,10);
+ if(!form.elements.currency.value)form.elements.currency.value=inventoryState.currency||"RSD";
+}
+
+async function loadInventoryPurchasing(){
+ const rows=document.getElementById("inventoryPurchaseOrdersRows");
+ if(!rows)return;
+ rows.innerHTML='<tr><td colspan="8" class="muted">Loading purchase orders...</td></tr>';
+ try{
+  const status=document.getElementById("inventoryPurchaseOrderStatusFilter")?.value||"";
+  const supplier=document.getElementById("inventoryPurchaseOrderSupplierFilter")?.value||"";
+  const params=new URLSearchParams();
+  if(status)params.set("status",status);
+  if(supplier)params.set("supplier_id",supplier);
+  const suffix=params.toString()?`?${params.toString()}`:"";
+  inventoryState.purchaseOrders=await api(`/inventory/purchase-orders${suffix}`)||[];
+  renderInventoryPurchasing();
+  if(!inventoryState.purchaseOrders.length){
+   rows.innerHTML='<tr><td colspan="8" class="muted">No purchase orders found.</td></tr>';
+  }else{
+   rows.innerHTML=inventoryState.purchaseOrders.map(order=>`<tr>
+    <td><button type="button" class="secondary" data-po-details="${order.id}">${safe(order.order_number)}</button></td>
+    <td>${safe(order.supplier_name||"")}</td><td>${safe(order.warehouse_name||"")}</td>
+    <td>${safe(order.order_date||"")}</td><td>${safe(order.expected_date||"—")}</td>
+    <td><span class="badge">${safe(order.status)}</span></td>
+    <td>${Number(order.total_amount||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:4})} ${safe(order.currency)}</td>
+    <td>${order.status==="draft"?`<button type="button" data-po-status="submitted" data-order-id="${order.id}">Submit</button> <button type="button" class="secondary" data-po-status="cancelled" data-order-id="${order.id}">Cancel</button>`:"—"}</td>
+   </tr>`).join("");
+  }
+  const details=document.getElementById("inventoryPurchaseOrderDetails");
+  if(details)details.innerHTML="";
+ }catch(error){
+  rows.innerHTML=`<tr><td colspan="8" class="muted">${safe(error.message||"Could not load purchase orders.")}</td></tr>`;
+ }
+}
+
+
+function renderInventoryReceiving(){
+ const form=document.getElementById("inventoryGoodsReceiptForm");
+ const select=document.getElementById("inventoryReceivingOrder");
+ if(!form||!select)return;
+
+ const current=select.value;
+ const eligible=inventoryState.purchaseOrders.filter(order=>
+  ["submitted","partially_received"].includes(order.status)
+ );
+ select.innerHTML='<option value="">Select submitted purchase order</option>'+
+  eligible.map(order=>`<option value="${order.id}">${safe(order.order_number)} — ${safe(order.supplier_name||"")} (${safe(order.status)})</option>`).join("");
+ if(eligible.some(order=>String(order.id)===current))select.value=current;
+
+ if(!form.elements.received_date.value){
+  form.elements.received_date.value=new Date().toISOString().slice(0,10);
+ }
+}
+
+function renderInventoryReceivingLines(order){
+ const rows=document.getElementById("inventoryReceivingLines");
+ const info=document.getElementById("inventoryReceivingOrderInfo");
+ const submit=document.getElementById("inventoryGoodsReceiptSubmit");
+ if(!rows||!info||!submit)return;
+
+ if(!order){
+  rows.innerHTML='<tr><td colspan="8" class="muted">No purchase order selected.</td></tr>';
+  info.textContent="Select a purchase order to load its outstanding items.";
+  submit.disabled=true;
+  return;
+ }
+
+ info.textContent=`${order.order_number} · ${order.status} · Warehouse ID ${order.warehouse_id}`;
+ const bins=inventoryState.receivingBins||[];
+ const binOptions='<option value="">Unassigned (default)</option>'+
+  bins.map(bin=>`<option value="${bin.id}">${safe(bin.zone_name||bin.zone_code||"")} / ${safe(bin.code)} — ${safe(bin.name)}</option>`).join("");
+
+ const openLines=(order.lines||[]).filter(line=>Number(line.remaining_quantity)>0);
+ if(!openLines.length){
+  rows.innerHTML='<tr><td colspan="8" class="muted">All purchase order quantities have already been received.</td></tr>';
+  submit.disabled=true;
+  return;
+ }
+
+ rows.innerHTML=openLines.map(line=>`<tr data-gr-line data-po-line-id="${line.purchase_order_line_id}">
+  <td>${safe(line.product_sku)}</td>
+  <td>${safe(line.product_name)}</td>
+  <td>${safe(line.unit)}</td>
+  <td>${Number(line.ordered_quantity).toLocaleString()}</td>
+  <td>${Number(line.received_quantity).toLocaleString()}</td>
+  <td><strong>${Number(line.remaining_quantity).toLocaleString()}</strong></td>
+  <td><input data-gr-quantity type="number" min="0" max="${Number(line.remaining_quantity)}" step="${["pcs","piece","pieces","unit"].includes(String(line.unit||"").toLowerCase())?"1":"0.001"}" placeholder="0" style="width:110px"></td>
+  <td><select data-gr-bin>${binOptions}</select></td>
+ </tr>`).join("");
+ submit.disabled=false;
+}
+
+async function loadInventoryReceivingOrder(orderId){
+ const info=document.getElementById("inventoryReceivingOrderInfo");
+ const rows=document.getElementById("inventoryReceivingLines");
+ const submit=document.getElementById("inventoryGoodsReceiptSubmit");
+ inventoryState.receivingOrder=null;
+ if(!orderId){
+  renderInventoryReceivingLines(null);
+  return;
+ }
+ if(info)info.textContent="Loading outstanding purchase order quantities...";
+ if(rows)rows.innerHTML='<tr><td colspan="8" class="muted">Loading...</td></tr>';
+ if(submit)submit.disabled=true;
+
+ try{
+  const order=await api(`/inventory/purchase-orders/${encodeURIComponent(orderId)}/receivable`);
+  inventoryState.receivingOrder=order;
+  inventoryState.receivingBins=await api(`/inventory/warehouses/${order.warehouse_id}/bins`)||[];
+  renderInventoryReceivingLines(order);
+ }catch(error){
+  if(info)info.textContent=error.message||"Could not load purchase order.";
+  if(rows)rows.innerHTML='<tr><td colspan="8" class="muted">Could not load purchase order lines.</td></tr>';
+  inventoryMessage(error.message||"Could not load purchase order for receiving.",true);
+ }
+}
+
+async function loadInventoryReceiving(){
+ const rows=document.getElementById("inventoryGoodsReceiptsRows");
+ if(!rows)return;
+ rows.innerHTML='<tr><td colspan="6" class="muted">Loading receipts...</td></tr>';
+
+ try{
+  const results=await Promise.all([
+   api("/inventory/purchase-orders"),
+   api("/inventory/goods-receipts")
+  ]);
+  inventoryState.purchaseOrders=results[0]||[];
+  inventoryState.goodsReceipts=results[1]||[];
+  renderInventoryReceiving();
+
+  const currentOrder=document.getElementById("inventoryReceivingOrder")?.value||"";
+  if(currentOrder){
+   await loadInventoryReceivingOrder(currentOrder);
+  }else{
+   inventoryState.receivingOrder=null;
+   renderInventoryReceivingLines(null);
+  }
+
+  if(!inventoryState.goodsReceipts.length){
+   rows.innerHTML='<tr><td colspan="6" class="muted">No goods receipts recorded yet.</td></tr>';
+  }else{
+   rows.innerHTML=inventoryState.goodsReceipts.map(receipt=>`<tr>
+    <td><strong>${safe(receipt.receipt_number)}</strong></td>
+    <td>${safe(receipt.order_number||"")}</td>
+    <td>${safe(receipt.supplier_name||"")}</td>
+    <td>${safe(receipt.received_date||"")}</td>
+    <td>${safe(receipt.supplier_reference||"—")}</td>
+    <td>${(receipt.lines||[]).length}</td>
+   </tr>`).join("");
+  }
+ }catch(error){
+  rows.innerHTML=`<tr><td colspan="6" class="muted">${safe(error.message||"Could not load goods receipts.")}</td></tr>`;
+  inventoryMessage(error.message||"Could not load goods receiving data.",true);
+ }
+}
+
+async function submitInventoryGoodsReceipt(event){
+ event.preventDefault();
+ const form=event.target;
+ const order=inventoryState.receivingOrder;
+ const submit=document.getElementById("inventoryGoodsReceiptSubmit");
+ if(!order||!submit)return;
+
+ const lines=[];
+ let invalid=false;
+ form.querySelectorAll("[data-gr-line]").forEach(row=>{
+  const quantityInput=row.querySelector("[data-gr-quantity]");
+  const quantity=Number(quantityInput?.value||0);
+  if(!quantity)return;
+  const remaining=Number(quantityInput.max);
+  if(!Number.isFinite(quantity)||quantity<=0||quantity>remaining){
+   invalid=true;
+   quantityInput.setCustomValidity("Enter a quantity greater than zero and no greater than the remaining quantity.");
+   quantityInput.reportValidity();
+   return;
+  }
+  quantityInput.setCustomValidity("");
+  lines.push({
+   purchase_order_line_id:Number(row.dataset.poLineId),
+   quantity,
+   bin_id:row.querySelector("[data-gr-bin]")?.value||null
+  });
+ });
+
+ if(invalid)return;
+ if(!lines.length){
+  inventoryMessage("Enter a received quantity for at least one item.",true);
+  return;
+ }
+
+ const payload={
+  purchase_order_id:order.id,
+  received_date:form.elements.received_date.value,
+  supplier_reference:form.elements.supplier_reference.value.trim(),
+  notes:form.elements.notes.value.trim(),
+  lines
+ };
+
+ submit.disabled=true;
+ submit.textContent="Posting...";
+ try{
+  const result=await api("/inventory/goods-receipts",{
+   method:"POST",
+   body:JSON.stringify(payload)
+  });
+  inventoryMessage(`Goods receipt ${result.receipt_number} posted successfully. Purchase order status: ${result.status}.`);
+  form.elements.supplier_reference.value="";
+  form.elements.notes.value="";
+  await loadInventoryData();
+  await loadInventoryReceiving();
+  const orderSelect=document.getElementById("inventoryReceivingOrder");
+  if(orderSelect){
+   orderSelect.value="";
+   await loadInventoryReceivingOrder("");
+  }
+ }catch(error){
+  inventoryMessage(error.message||"Could not post goods receipt.",true);
+ }finally{
+  submit.disabled=false;
+  submit.textContent="Post Goods Receipt";
+ }
+}
+
+
+function renderInventoryReorder(){
+ const warehouseSelect=document.getElementById("inventoryReorderWarehouse");
+ const supplierSelect=document.getElementById("inventoryReorderSupplier");
+ const rows=document.getElementById("inventoryReorderRows");
+ if(!warehouseSelect||!supplierSelect||!rows)return;
+
+ const warehouseValue=warehouseSelect.value;
+ const supplierValue=supplierSelect.value;
+ warehouseSelect.innerHTML='<option value="">All warehouses</option>'+
+  inventoryState.warehouses.filter(w=>w.is_active!==false).map(w=>
+   `<option value="${w.id}">${safe(w.code||"")} — ${safe(w.name)}</option>`
+  ).join("");
+ supplierSelect.innerHTML='<option value="">All suppliers</option>'+
+  inventoryState.suppliers.filter(s=>s.is_active!==false).map(s=>
+   `<option value="${s.id}">${safe(s.name)}</option>`
+  ).join("");
+ if(inventoryState.warehouses.some(w=>String(w.id)===warehouseValue))warehouseSelect.value=warehouseValue;
+ if(inventoryState.suppliers.some(s=>String(s.id)===supplierValue))supplierSelect.value=supplierValue;
+
+ const suggestions=inventoryState.reorderSuggestions||[];
+ const critical=suggestions.filter(item=>item.priority==="critical").length;
+ const withoutSupplier=suggestions.filter(item=>!item.has_supplier).length;
+ const selectedCount=rows.querySelectorAll("[data-reorder-select]:checked").length;
+ document.getElementById("reorderTotal").textContent=suggestions.length;
+ document.getElementById("reorderCritical").textContent=critical;
+ document.getElementById("reorderNoSupplier").textContent=withoutSupplier;
+ document.getElementById("reorderSelected").textContent=selectedCount;
+
+ if(!suggestions.length){
+  rows.innerHTML='<tr><td colspan="15" class="muted">No replenishment suggestions match the selected filters.</td></tr>';
+  const selectAll=document.getElementById("inventoryReorderSelectAll");
+  if(selectAll)selectAll.checked=false;
+  return;
+ }
+
+ rows.innerHTML=suggestions.map(item=>{
+  const key=`${item.product_id}:${item.warehouse_id}`;
+  const priority=String(item.priority||"normal");
+  const priorityLabel=priority.charAt(0).toUpperCase()+priority.slice(1);
+  const price=Number(item.purchase_price||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:4});
+  const qty=value=>Number(value||0).toLocaleString(undefined,{maximumFractionDigits:3});
+  const difference=Number(item.stock_difference||0);
+  return `<tr>
+   <td><input type="checkbox" data-reorder-select="${key}" aria-label="Select ${safe(item.product_name)}" ${item.has_supplier?"":"disabled"}></td>
+   <td><span class="badge">${safe(priorityLabel)}</span></td>
+   <td><strong>${safe(item.sku)}</strong><br>${safe(item.product_name)}<div class="muted">${safe(item.unit||"")}</div></td>
+   <td>${safe(item.warehouse_name)}</td>
+   <td>${qty(item.physical_stock)}</td>
+   <td>${qty(item.reserved_quantity)}</td>
+   <td><strong>${qty(item.available_quantity)}</strong></td>
+   <td>${qty(item.reorder_level)}</td>
+   <td>${qty(item.open_po_quantity)}</td>
+   <td><strong>${qty(item.suggested_quantity)}</strong></td>
+   <td>${item.supplier_name?safe(item.supplier_name)+(item.supplier_is_preferred?' <span class="badge">Preferred</span>':''):'<span class="muted">No active supplier</span>'}</td>
+   <td>${price} ${safe(item.currency||"RSD")}</td>
+   <td>${qty(item.minimum_order_quantity)}</td>
+   <td>${item.lead_time_days===null||item.lead_time_days===undefined?"—":`${qty(item.lead_time_days)} days`}</td>
+   <td title="Physical stock minus bin stock">${qty(difference)}</td>
+  </tr>`;
+ }).join("");
+
+ const selectAll=document.getElementById("inventoryReorderSelectAll");
+ if(selectAll)selectAll.checked=false;
+}
+
+async function loadInventoryReorder(){
+ const rows=document.getElementById("inventoryReorderRows");
+ if(!rows)return;
+ rows.innerHTML='<tr><td colspan="15" class="muted">Loading reorder suggestions...</td></tr>';
+ try{
+  const params=new URLSearchParams();
+  const warehouse=document.getElementById("inventoryReorderWarehouse")?.value||"";
+  const supplier=document.getElementById("inventoryReorderSupplier")?.value||"";
+  if(warehouse)params.set("warehouse_id",warehouse);
+  if(supplier)params.set("supplier_id",supplier);
+  const suffix=params.toString()?`?${params.toString()}`:"";
+  const result=await api(`/inventory/reorder/suggestions${suffix}`);
+  inventoryState.reorderSuggestions=result?.items||[];
+  renderInventoryReorder();
+ }catch(error){
+  inventoryState.reorderSuggestions=[];
+  rows.innerHTML=`<tr><td colspan="15" class="muted">${safe(error.message||"Could not load reorder suggestions.")}</td></tr>`;
+  inventoryMessage(error.message||"Could not load reorder suggestions.",true);
+ }
+}
+
+async function createInventoryReorderPurchaseOrders(){
+ const rows=document.getElementById("inventoryReorderRows");
+ if(!rows)return;
+ const selectedKeys=[...rows.querySelectorAll("[data-reorder-select]:checked")].map(input=>input.dataset.reorderSelect);
+ if(!selectedKeys.length){
+  inventoryMessage("Select at least one replenishment suggestion with an active supplier.",true);
+  return;
+ }
+
+ const selected=inventoryState.reorderSuggestions.filter(item=>
+  selectedKeys.includes(`${item.product_id}:${item.warehouse_id}`)&&item.has_supplier
+ );
+ const groups=new Map();
+ selected.forEach(item=>{
+  const currency=String(item.currency||"RSD").toUpperCase();
+  const key=`${item.supplier_id}|${item.warehouse_id}|${currency}`;
+  if(!groups.has(key)){
+   groups.set(key,{
+    supplier_id:item.supplier_id,
+    warehouse_id:item.warehouse_id,
+    currency,
+    lines:[]
+   });
+  }
+  groups.get(key).lines.push({
+   product_id:Number(item.product_id),
+   quantity:Number(item.suggested_quantity),
+   unit_price:Number(item.purchase_price||0)
+  });
+ });
+
+ const button=document.querySelector('[data-reorder-create]');
+ if(button)button.disabled=true;
+ let created=0;
+ const failures=[];
+ try{
+  for(const group of groups.values()){
+   try{
+    await api("/inventory/purchase-orders",{
+     method:"POST",
+     body:JSON.stringify({
+      supplier_id:Number(group.supplier_id),
+      warehouse_id:Number(group.warehouse_id),
+      order_number:null,
+      order_date:new Date().toISOString().slice(0,10),
+      expected_date:null,
+      currency:group.currency,
+      notes:"Created from Reorder Management suggestions.",
+      lines:group.lines
+     })
+    });
+    created++;
+   }catch(error){
+    failures.push(error.message||"Purchase order creation failed.");
+   }
+  }
+
+  await loadInventoryData();
+  await loadInventoryPurchasing();
+  await loadInventoryReorder();
+
+  if(failures.length){
+   inventoryMessage(`${created} purchase order(s) created. ${failures.length} group(s) failed: ${failures.join(" | ")}`,true);
+  }else{
+   inventoryMessage(`${created} purchase order(s) created successfully from the selected reorder suggestions.`);
+  }
+ }finally{
+  if(button)button.disabled=false;
+ }
+}
+
+
 let inventoryLoadGeneration=0;
 
 async function loadInventoryData(){
@@ -7436,6 +8772,13 @@ async function loadInventoryData(){
  inventoryState.products=products.status==="fulfilled"?(products.value||[]):[];
  inventoryState.warehouses=warehouses.status==="fulfilled"?(warehouses.value||[]):[];
  inventoryState.stock=stock.status==="fulfilled"?(stock.value||[]):[];
+ const binStockResults=await Promise.allSettled(
+  inventoryState.warehouses.map(w=>api(`/inventory/warehouses/${w.id}/bin-stock`))
+ );
+ if(generation!==inventoryLoadGeneration)return;
+ inventoryState.binStock=binStockResults.flatMap(result=>
+  result.status==="fulfilled"?(result.value||[]):[]
+ );
  inventoryState.availability=availability.status==="fulfilled"?(availability.value||[]):[];
  inventoryState.reservations=reservations.status==="fulfilled"?(reservations.value||[]):[];
  inventoryState.movements=movements.status==="fulfilled"?(movements.value||[]):[];
@@ -7447,6 +8790,7 @@ async function loadInventoryData(){
   inventoryState.currency=String(inventoryState.currency||"RSD").toUpperCase();
  }
 
+ renderInventoryPurchasing();
  renderInventoryData();
  if(inventoryState.selectedSupplierProductId){
   await loadInventoryProductSuppliers(inventoryState.selectedSupplierProductId);
